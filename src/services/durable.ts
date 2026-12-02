@@ -12,6 +12,7 @@ import {
   AssistantEntry,
   type ConversationId,
   createRegistry,
+  defineDoc,
   defineExtension,
   Harness,
   type ToolRegistration,
@@ -29,6 +30,34 @@ import { DurableHarnessError, type TryWorktreeError } from "../errors.ts"
 import { createFindTool } from "../tools/find.ts"
 import { createLsTool } from "../tools/ls.ts"
 import { TryService } from "./try.ts"
+
+type StoredSessionRecord = {
+  conversationId: number
+  name: string
+  worktreePath: string
+  repoRoot: string
+  provider: string
+  modelId: string
+  createdAt: number
+  lastActiveAt: number
+  lastPrompt: string | null
+}
+
+type SessionsDocState = {
+  lastActiveId: number | null
+  sessions: Record<string, StoredSessionRecord>
+}
+
+const SessionsDoc = defineDoc<SessionsDocState>({
+  kind: "pair.sessions",
+  version: 1,
+  scope: "session",
+  initial: () => ({
+    lastActiveId: null,
+    sessions: {},
+  }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 20,
+})
 
 export interface PiSession {
   readonly conversationId: ConversationId
@@ -48,6 +77,19 @@ export interface StartSessionOptions {
 
 export interface StartSessionResult extends PiSession {
   readonly created: boolean
+}
+
+export interface SessionSummary {
+  readonly conversationId: number
+  readonly name: string
+  readonly worktreePath: string
+  readonly repoRoot: string
+  readonly provider: string
+  readonly modelId: string
+  readonly createdAt: number
+  readonly lastActiveAt: number
+  readonly lastPrompt: string | null
+  readonly active: boolean
 }
 
 export interface DurableStatus {
@@ -82,6 +124,9 @@ export interface DurableServiceShape {
   readonly startSession: (
     options?: StartSessionOptions
   ) => Effect.Effect<StartSessionResult, DurableHarnessError | TryWorktreeError>
+  readonly continueSession: () => Effect.Effect<PiSession | null, DurableHarnessError>
+  readonly listSessions: () => Effect.Effect<ReadonlyArray<SessionSummary>, DurableHarnessError>
+  readonly resumeSession: (conversationId: number) => Effect.Effect<PiSession | null, DurableHarnessError>
   readonly ask: (prompt: string) => Effect.Effect<AskResult, DurableHarnessError>
   readonly status: () => Effect.Effect<DurableStatus, DurableHarnessError>
   readonly abort: () => Effect.Effect<void, DurableHarnessError>
@@ -112,6 +157,11 @@ function createSanitizedEnv(): NodeJS.ProcessEnv {
     }
   }
   return env
+}
+
+function summarizePrompt(prompt: string): string {
+  const oneLine = prompt.replace(/\s+/g, " ").trim()
+  return oneLine.length > 100 ? `${oneLine.slice(0, 97)}...` : oneLine
 }
 
 export class DurableService extends Context.Service<DurableService, DurableServiceShape>()(
@@ -212,6 +262,47 @@ export class DurableService extends Context.Service<DurableService, DurableServi
         instructions: config.instructions,
       })
 
+      const recordSession = Effect.fn("DurableService.recordSession")(function*(
+        record: StoredSessionRecord
+      ) {
+        yield* Effect.tryPromise({
+          try: (signal) =>
+            harness.commit(
+              async (tx) => {
+                const doc = await tx.doc(SessionsDoc)
+                doc.sessions[String(record.conversationId)] = record
+                doc.lastActiveId = record.conversationId
+              },
+              withAbortSignal(signal, BACKGROUND_CONTEXT)
+            ),
+          catch: (cause) => new DurableHarnessError({ operation: "recordSession", cause }),
+        })
+      })
+
+      const touchSession = Effect.fn("DurableService.touchSession")(function*(
+        conversationId: number,
+        lastPrompt?: string
+      ) {
+        yield* Effect.tryPromise({
+          try: (signal) =>
+            harness.commit(
+              async (tx) => {
+                const doc = await tx.doc(SessionsDoc)
+                const existing = doc.sessions[String(conversationId)]
+                if (existing) {
+                  existing.lastActiveAt = Date.now()
+                  if (lastPrompt !== undefined) {
+                    existing.lastPrompt = summarizePrompt(lastPrompt)
+                  }
+                  doc.lastActiveId = conversationId
+                }
+              },
+              withAbortSignal(signal, BACKGROUND_CONTEXT)
+            ),
+          catch: (cause) => new DurableHarnessError({ operation: "touchSession", cause }),
+        })
+      })
+
       const ensureRoot = Effect.fn("DurableService.ensureRoot")(function*() {
         return yield* Effect.tryPromise({
           try: async (signal) => {
@@ -249,12 +340,44 @@ export class DurableService extends Context.Service<DurableService, DurableServi
         return yield* ensureRoot()
       })
 
+      const attachStoredSession = Effect.fn("DurableService.attachStoredSession")(function*(
+        stored: StoredSessionRecord
+      ) {
+        const conversation = yield* Effect.tryPromise({
+          try: (signal) =>
+            harness.conversation(
+              stored.conversationId as ConversationId,
+              withAbortSignal(signal, BACKGROUND_CONTEXT)
+            ),
+          catch: (cause) => new DurableHarnessError({ operation: "conversation", cause }),
+        })
+
+        if (!conversation) {
+          return null
+        }
+
+        const session: PiSession = {
+          conversationId: conversation.id,
+          name: stored.name,
+          worktreePath: stored.worktreePath,
+          repoRoot: stored.repoRoot,
+          provider: stored.provider,
+          modelId: stored.modelId,
+          tools: toolNames,
+        }
+
+        yield* Ref.set(activeSessionRef, Option.some(session))
+        yield* touchSession(conversation.id)
+        return session
+      })
+
       const startSession = Effect.fn("DurableService.startSession")(function*(options?: StartSessionOptions) {
         const existing = yield* Ref.get(activeSessionRef)
         const requestedName = options?.name?.trim()
         const shouldReuse = Option.isSome(existing) && !options?.forceNew && (!requestedName || requestedName.length === 0)
 
         if (shouldReuse) {
+          yield* touchSession(existing.value.conversationId)
           return {
             ...existing.value,
             created: false,
@@ -278,6 +401,7 @@ export class DurableService extends Context.Service<DurableService, DurableServi
           catch: (cause) => new DurableHarnessError({ operation: "createConversation", cause }),
         })
 
+        const now = Date.now()
         const session: PiSession = {
           conversationId: conversation.id,
           name: worktree.name,
@@ -288,6 +412,17 @@ export class DurableService extends Context.Service<DurableService, DurableServi
           tools: toolNames,
         }
 
+        yield* recordSession({
+          conversationId: conversation.id,
+          name: worktree.name,
+          worktreePath: worktree.path,
+          repoRoot: worktree.repoRoot,
+          provider: config.provider,
+          modelId: config.modelId,
+          createdAt: now,
+          lastActiveAt: now,
+          lastPrompt: null,
+        })
         yield* Ref.set(activeSessionRef, Option.some(session))
 
         return {
@@ -296,8 +431,85 @@ export class DurableService extends Context.Service<DurableService, DurableServi
         }
       })
 
+      const listSessions = Effect.fn("DurableService.listSessions")(function*() {
+        const activeSession = yield* Ref.get(activeSessionRef)
+        const activeId = Option.isSome(activeSession) ? activeSession.value.conversationId : null
+
+        const snapshot = yield* Effect.tryPromise({
+          try: (signal) => harness.snapshot(SessionsDoc, withAbortSignal(signal, BACKGROUND_CONTEXT)),
+          catch: (cause) => new DurableHarnessError({ operation: "listSessions", cause }),
+        })
+
+        if (!snapshot) {
+          return []
+        }
+
+        return Object.values(snapshot.sessions)
+          .map((item): SessionSummary => ({
+            conversationId: item.conversationId,
+            name: item.name,
+            worktreePath: item.worktreePath,
+            repoRoot: item.repoRoot,
+            provider: item.provider,
+            modelId: item.modelId,
+            createdAt: item.createdAt,
+            lastActiveAt: item.lastActiveAt,
+            lastPrompt: item.lastPrompt,
+            active: activeId === item.conversationId,
+          }))
+          .sort((a, b) => b.lastActiveAt - a.lastActiveAt || b.conversationId - a.conversationId)
+      })
+
+      const continueSession = Effect.fn("DurableService.continueSession")(function*() {
+        const snapshot = yield* Effect.tryPromise({
+          try: (signal) => harness.snapshot(SessionsDoc, withAbortSignal(signal, BACKGROUND_CONTEXT)),
+          catch: (cause) => new DurableHarnessError({ operation: "continueSession", cause }),
+        })
+
+        if (!snapshot) {
+          return null
+        }
+
+        const candidates: StoredSessionRecord[] = []
+        if (snapshot.lastActiveId !== null) {
+          const last = snapshot.sessions[String(snapshot.lastActiveId)]
+          if (last) {
+            candidates.push(last)
+          }
+        }
+
+        const remaining = Object.values(snapshot.sessions)
+          .filter((item) => item.conversationId !== snapshot.lastActiveId)
+          .sort((a, b) => b.lastActiveAt - a.lastActiveAt || b.conversationId - a.conversationId)
+        candidates.push(...remaining)
+
+        for (const candidate of candidates) {
+          const attached = yield* attachStoredSession(candidate)
+          if (attached) {
+            return attached
+          }
+        }
+
+        return null
+      })
+
+      const resumeSession = Effect.fn("DurableService.resumeSession")(function*(conversationId: number) {
+        const snapshot = yield* Effect.tryPromise({
+          try: (signal) => harness.snapshot(SessionsDoc, withAbortSignal(signal, BACKGROUND_CONTEXT)),
+          catch: (cause) => new DurableHarnessError({ operation: "resumeSession", cause }),
+        })
+
+        const stored = snapshot?.sessions[String(conversationId)]
+        if (!stored) {
+          return null
+        }
+
+        return yield* attachStoredSession(stored)
+      })
+
       const ask = Effect.fn("DurableService.ask")(function*(prompt: string) {
         const conversation = yield* resolveActiveConversation()
+        yield* touchSession(conversation.id, prompt)
         return yield* Effect.tryPromise({
           try: async (signal) => {
             const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT)
@@ -384,6 +596,9 @@ export class DurableService extends Context.Service<DurableService, DurableServi
       return DurableService.of({
         harness,
         startSession,
+        continueSession,
+        listSessions,
+        resumeSession,
         ask,
         status,
         abort,

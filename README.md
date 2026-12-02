@@ -5,9 +5,11 @@ Neovim plugin built with TypeScript, [Effect](https://effect.website), [Pi Durab
 ## Architecture
 
 - **Lua frontend (`plugin/pair.lua`, `lua/pair/`)** spawns `node dist/index.mjs` with `vim.fn.jobstart(..., { rpc = true })` and talks to it over Msgpack-RPC (`rpcrequest` / `rpcnotify`).
-- **Effect backend (`src/`)** composes scoped services (`PairConfig`, `NeovimService`, `DurableService`) and runs the RPC router on `NodeRuntime.runMain` with stderr-only logging (keeping `stdout` dedicated to Msgpack-RPC).
-- **Self-contained Pi Durable (`src/services/durable.ts`)** runs completely isolated from the system's Pi configuration:
+- **UI adapter (`lua/pair/ui.lua`)** routes all UI (centered input box, session picker, notifications) through `"snacks"` (`snacks.nvim`) or `"mini"` (`mini.nvim`). When `ui` is unset (`nil`), no floating UI is opened and `:Pair <prompt>` runs directly from the command line.
+- **Effect backend (`src/`)** composes scoped services (`PairConfig`, `TryService`, `NeovimService`, `DurableService`) and runs the RPC router on `NodeRuntime.runMain` with stderr-only logging (keeping `stdout` dedicated to Msgpack-RPC).
+- **Self-contained Pi Durable (`src/services/durable.ts`)** runs isolated from the system's Pi configuration:
   - Uses its own `PAIR_DATA_DIR` / SQLite database (`openNodeSqliteStorage`), `InMemoryCredentialStore`, and `InMemoryModelsStore`.
+  - Persists session metadata in a session-scoped Pi Durable document (`pair.sessions`) for `:PairContinue` and `:PairResume`.
   - Blocks `PI_*` environment variables and disables ambient credential/config file probing on disk (`~/.pi`, `~/.aws`, etc.).
   - Enables only `read`, `write`, `edit`, `find`, and `ls` tools (no `bash` / shell tool).
 
@@ -32,6 +34,8 @@ pnpm dev
   dir = "/path/to/pair.nvim",
   build = "pnpm install --frozen-lockfile && pnpm build",
   opts = {
+    -- UI backend: "snacks" | "mini" | nil (nil = command-line :Pair <prompt> only)
+    ui = "snacks",
     -- Optional overrides (also configurable via PAIR_* env vars):
     -- data_dir = vim.fn.stdpath("data") .. "/pair",
     -- db_path = vim.fn.stdpath("data") .. "/pair/durable.sqlite",
@@ -48,7 +52,9 @@ pnpm dev
 
 ## Commands
 
-- `:Pair [prompt]` — Create a `try` worktree from the current git repo and establish a Pi Durable session in it (reattaches if already active). When `<prompt>` is provided, sends it immediately just like the `pi` CLI. Use `:Pair! [prompt]` to force a fresh session.
+- `:Pair [prompt]` — When `ui` is `"snacks"` or `"mini"` and no prompt is given, opens a centered input box; submitting starts/attaches a `try` worktree session and sends the prompt immediately. When `ui` is unset (`nil`), `:Pair` starts/attaches the session and `:Pair <prompt>` sends prompts via the command line. Use `:Pair! [prompt]` to force a fresh session.
+- `:PairContinue` — Continue the most recent Pair session left off (persisted in Pi Durable SQLite across restarts).
+- `:PairResume` — Open a picker (`snacks.picker` / `mini.pick` / `vim.ui.select`) to choose and resume a past Pair session.
 - `:PairPing` — Verify the Node RPC backend is alive.
 - `:PairStatus` — Inspect the Pi Durable scheduler, active session, enabled tools, cwd, and storage path.
 - `:PairAsk <prompt>` — Submit a prompt to the active Pair session asynchronously.

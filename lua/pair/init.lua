@@ -1,9 +1,11 @@
 local rpc = require("pair.rpc")
+local ui = require("pair.ui")
 
 local M = {}
 
 local defaults = {
   node_bin = "node",
+  ui = nil, -- "snacks" | "mini" | nil (command-line only)
   data_dir = nil,
   db_path = nil,
   cwd = nil,
@@ -18,9 +20,12 @@ local defaults = {
 
 local initialized = false
 
-local function notify_session(session)
-  local verb = session.created and "Started" or "Attached to"
-  vim.notify(
+local function is_nil(value)
+  return value == nil or value == vim.NIL
+end
+
+local function notify_session(verb, session)
+  ui.notify(
     string.format(
       "%s Pair session #%s (%s/%s) in %s",
       verb,
@@ -42,25 +47,26 @@ local function ensure_listeners()
 
   rpc.on("session_ready", function(session)
     if session then
-      notify_session(session)
+      local verb = session.created and "Started" or "Attached to"
+      notify_session(verb, session)
     end
   end)
 
   rpc.on("ask_started", function()
-    vim.notify("pair.nvim: thinking...", vim.log.levels.INFO)
+    ui.notify("pair.nvim: thinking...", vim.log.levels.INFO, { title = "pair.nvim" })
   end)
 
   rpc.on("ask_completed", function(result)
     local reply = (result and result.reply and result.reply ~= "") and result.reply or "(empty reply)"
-    vim.notify(reply, vim.log.levels.INFO, { title = "pair.nvim" })
+    ui.notify(reply, vim.log.levels.INFO, { title = "pair.nvim" })
   end)
 
   rpc.on("aborted", function()
-    vim.notify("pair.nvim: aborted active run", vim.log.levels.WARN)
+    ui.notify("pair.nvim: aborted active run", vim.log.levels.WARN, { title = "pair.nvim" })
   end)
 
   rpc.on("error", function(payload)
-    vim.notify("pair.nvim error: " .. vim.inspect(payload), vim.log.levels.ERROR)
+    ui.notify("pair.nvim error: " .. vim.inspect(payload), vim.log.levels.ERROR, { title = "pair.nvim" })
   end)
 end
 
@@ -80,6 +86,7 @@ end
 
 function M.setup(opts)
   local merged = vim.tbl_deep_extend("force", defaults, opts or {})
+  ui.configure(merged.ui)
   rpc.configure(merged)
   ensure_listeners()
 end
@@ -101,16 +108,33 @@ end
 
 function M.pair(prompt, opts)
   ensure_listeners()
+  opts = opts or {}
   local trimmed = prompt and vim.trim(prompt) or ""
-  if trimmed == "" then
-    local session = M.start_session(opts)
-    notify_session(session)
-    return session
+
+  if trimmed ~= "" then
+    local payload = build_session_payload(opts)
+    payload.prompt = trimmed
+    rpc.notify("pair/session/prompt_async", payload)
+    return
   end
 
-  local payload = build_session_payload(opts)
-  payload.prompt = trimmed
-  rpc.notify("pair/session/prompt_async", payload)
+  if ui.has_input() then
+    local title = opts.force_new and "New Pair Session" or "Pair"
+    return ui.input({ prompt = title }, function(value)
+      local text = value and vim.trim(value) or ""
+      if text == "" then
+        return
+      end
+      local payload = build_session_payload(opts)
+      payload.prompt = text
+      rpc.notify("pair/session/prompt_async", payload)
+    end)
+  end
+
+  local session = M.start_session(opts)
+  local verb = session.created and "Started" or "Attached to"
+  notify_session(verb, session)
+  return session
 end
 
 function M.pair_sync(prompt, opts)
@@ -118,6 +142,76 @@ function M.pair_sync(prompt, opts)
   local payload = build_session_payload(opts)
   payload.prompt = vim.trim(prompt or "")
   return rpc.request("pair/session/prompt", payload)
+end
+
+function M.list_sessions()
+  ensure_listeners()
+  local res = rpc.request("pair/session/list")
+  if is_nil(res) then
+    return {}
+  end
+  return res
+end
+
+function M.continue_session()
+  ensure_listeners()
+  local res = rpc.request("pair/session/continue")
+  if is_nil(res) then
+    return nil
+  end
+  return res
+end
+
+function M.resume_session(conversation_id)
+  ensure_listeners()
+  local res = rpc.request("pair/session/resume", {
+    conversationId = conversation_id,
+  })
+  if is_nil(res) then
+    return nil
+  end
+  return res
+end
+
+function M.pick_session()
+  local sessions = M.list_sessions()
+  if #sessions == 0 then
+    ui.notify("No past Pair sessions found. Run :Pair to start one.", vim.log.levels.WARN, { title = "pair.nvim" })
+    return
+  end
+
+  ui.select(sessions, {
+    prompt = "Resume Pair session:",
+    format_item = function(item)
+      local tag = item.active and " [active]" or ""
+      local summary = (not is_nil(item.lastPrompt) and item.lastPrompt ~= "")
+          and item.lastPrompt
+        or item.worktreePath
+      return string.format(
+        "#%s %s%s (%s/%s) - %s",
+        tostring(item.conversationId),
+        tostring(item.name),
+        tag,
+        tostring(item.provider),
+        tostring(item.modelId),
+        tostring(summary)
+      )
+    end,
+  }, function(choice)
+    if not choice then
+      return
+    end
+    local resumed = M.resume_session(choice.conversationId)
+    if not resumed then
+      ui.notify(
+        string.format("Pair session #%s is no longer available.", tostring(choice.conversationId)),
+        vim.log.levels.ERROR,
+        { title = "pair.nvim" }
+      )
+      return
+    end
+    notify_session("Resumed", resumed)
+  end)
 end
 
 function M.ask(prompt)
@@ -138,5 +232,7 @@ end
 function M.stop()
   rpc.stop()
 end
+
+M._notify_session = notify_session
 
 return M

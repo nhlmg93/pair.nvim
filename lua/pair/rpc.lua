@@ -75,7 +75,7 @@ function M.start(opts)
       for _, line in ipairs(data) do
         if line ~= "" and state.opts.debug then
           vim.schedule(function()
-            vim.notify("[pair.nvim] " .. line, vim.log.levels.DEBUG)
+            require("pair.ui").notify("[pair.nvim] " .. line, vim.log.levels.DEBUG)
           end)
         end
       end
@@ -84,7 +84,7 @@ function M.start(opts)
       state.job_id = nil
       if code ~= 0 and state.opts.debug then
         vim.schedule(function()
-          vim.notify("[pair.nvim] backend exited with code " .. tostring(code), vim.log.levels.WARN)
+          require("pair.ui").notify("[pair.nvim] backend exited with code " .. tostring(code), vim.log.levels.WARN)
         end)
       end
     end,

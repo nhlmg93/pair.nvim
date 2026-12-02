@@ -9,17 +9,35 @@ vim.api.nvim_create_user_command("Pair", function(cmd)
 end, {
   nargs = "*",
   bang = true,
-  desc = "Establish a Pair session in a try worktree and optionally send a prompt immediately (:Pair [prompt], :Pair! for new)",
+  desc = "Open centered Pair input (when ui is set) or run :Pair <prompt> in a try worktree (:Pair! for new session)",
 })
+
+vim.api.nvim_create_user_command("PairContinue", function()
+  local pair = require("pair")
+  local session = pair.continue_session()
+  if not session then
+    require("pair.ui").notify(
+      "No previous Pair session found to continue. Run :Pair to start one.",
+      vim.log.levels.WARN,
+      { title = "pair.nvim" }
+    )
+    return
+  end
+  pair._notify_session("Continued", session)
+end, { desc = "Continue the most recent Pair session left off" })
+
+vim.api.nvim_create_user_command("PairResume", function()
+  require("pair").pick_session()
+end, { desc = "Open a picker to resume a past Pair session" })
 
 vim.api.nvim_create_user_command("PairPing", function()
   local res = require("pair").ping()
-  vim.notify(vim.inspect(res), vim.log.levels.INFO, { title = "pair.nvim" })
+  require("pair.ui").notify(vim.inspect(res), vim.log.levels.INFO, { title = "pair.nvim" })
 end, { desc = "Ping the pair.nvim TypeScript backend" })
 
 vim.api.nvim_create_user_command("PairStatus", function()
   local res = require("pair").status()
-  vim.notify(vim.inspect(res), vim.log.levels.INFO, { title = "pair.nvim" })
+  require("pair.ui").notify(vim.inspect(res), vim.log.levels.INFO, { title = "pair.nvim" })
 end, { desc = "Inspect the pair.nvim Pi Durable harness status" })
 
 vim.api.nvim_create_user_command("PairAsk", function(cmd)
@@ -32,5 +50,5 @@ end, { desc = "Abort the active Pair session run" })
 
 vim.api.nvim_create_user_command("PairStop", function()
   require("pair").stop()
-  vim.notify("pair.nvim backend stopped", vim.log.levels.INFO)
+  require("pair.ui").notify("pair.nvim backend stopped", vim.log.levels.INFO, { title = "pair.nvim" })
 end, { desc = "Stop the pair.nvim Node RPC backend" })
