@@ -102,6 +102,7 @@ local function mini_input(opts, on_confirm)
 end
 
 local function snacks_input(opts, on_confirm)
+  pcall(require, "snacks")
   local ok, input = pcall(require, "snacks.input")
   if not ok then
     error("pair.nvim: ui = 'snacks' requires snacks.nvim to be installed")
@@ -149,44 +150,21 @@ function M.input(opts, on_confirm)
   error("pair.nvim: input box requested without ui configured (set ui = 'snacks' or ui = 'mini')")
 end
 
+local cached_mini_notify = nil
+
 function M.select(items, opts, on_choice)
   opts = opts or {}
 
   if current_ui == "snacks" then
+    pcall(require, "snacks")
     local ok_picker, picker = pcall(require, "snacks.picker.select")
     if ok_picker and picker.select then
       return picker.select(items, opts, on_choice)
     end
   elseif current_ui == "mini" then
     local ok_pick, mini_pick = pcall(require, "mini.pick")
-    if ok_pick and mini_pick.start then
-      local format_item = opts.format_item or tostring
-      local entries = {}
-      for idx, item in ipairs(items) do
-        entries[idx] = {
-          text = format_item(item),
-          item = item,
-          idx = idx,
-        }
-      end
-      local chosen = false
-      mini_pick.start({
-        source = {
-          name = (opts.prompt or "Select"):gsub(":%s*$", ""),
-          items = entries,
-          choose = function(entry)
-            chosen = true
-            vim.schedule(function()
-              on_choice(entry and entry.item or nil, entry and entry.idx or nil)
-            end)
-          end,
-        },
-      })
-      if not chosen then
-        -- mini.pick handles cancellation by returning nil without calling choose.
-        return
-      end
-      return
+    if ok_pick and mini_pick.ui_select then
+      return mini_pick.ui_select(items, opts, on_choice)
     end
   end
 
@@ -198,14 +176,20 @@ function M.notify(msg, level, opts)
   opts = opts or { title = "pair.nvim" }
 
   if current_ui == "snacks" then
+    pcall(require, "snacks")
     local ok_notifier, notifier = pcall(require, "snacks.notifier")
     if ok_notifier and notifier.notify then
       return notifier.notify(msg, level, opts)
     end
   elseif current_ui == "mini" then
-    local ok_notify, mini_notify = pcall(require, "mini.notify")
-    if ok_notify and mini_notify.make_notify then
-      return mini_notify.make_notify()(msg, level, opts)
+    if not cached_mini_notify then
+      local ok_notify, mini_notify = pcall(require, "mini.notify")
+      if ok_notify and mini_notify.make_notify then
+        cached_mini_notify = mini_notify.make_notify()
+      end
+    end
+    if cached_mini_notify then
+      return cached_mini_notify(msg, level, opts)
     end
   end
 
