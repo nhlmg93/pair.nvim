@@ -49,6 +49,20 @@ local function git_show_lines(worktree_path, rev, rel_path)
   return lines, true
 end
 
+local function bind_diff_keymaps(buf)
+  vim.keymap.set("n", "q", function()
+    M.close_diff()
+  end, { buffer = buf, silent = true, nowait = true, desc = "Close Pair Prototype diff view" })
+
+  vim.keymap.set("n", "]p", function()
+    M.step_delta(1)
+  end, { buffer = buf, silent = true, nowait = true, desc = "Next Pair Prototype commit" })
+
+  vim.keymap.set("n", "[p", function()
+    M.step_delta(-1)
+  end, { buffer = buf, silent = true, nowait = true, desc = "Previous Pair Prototype commit" })
+end
+
 local function configure_diff_buf(buf, name, ft, lines)
   pcall(vim.api.nvim_buf_set_name, buf, name)
   vim.bo[buf].buftype = "nofile"
@@ -60,20 +74,7 @@ local function configure_diff_buf(buf, name, ft, lines)
   if ft and ft ~= "" then
     vim.bo[buf].filetype = ft
   end
-end
-
-local function bind_diff_keymaps(buf)
-  vim.keymap.set("n", "q", function()
-    M.close_diff()
-  end, { buffer = buf, silent = true, desc = "Close Pair Prototype diff view" })
-
-  vim.keymap.set("n", "]p", function()
-    M.step_delta(1)
-  end, { buffer = buf, silent = true, desc = "Next Pair Prototype commit" })
-
-  vim.keymap.set("n", "[p", function()
-    M.step_delta(-1)
-  end, { buffer = buf, silent = true, desc = "Previous Pair Prototype commit" })
+  bind_diff_keymaps(buf)
 end
 
 local function ensure_diff_buffers()
@@ -99,10 +100,23 @@ local function ensure_diff_layout()
     return
   end
 
-  vim.cmd("tabnew")
-  state.diff_tab = vim.api.nvim_get_current_tabpage()
-  state.left_win = vim.api.nvim_get_current_win()
-  vim.api.nvim_win_set_buf(state.left_win, state.left_buf)
+  if valid_tab then
+    -- Reuse the existing diff tab instead of spawning extra tabs.
+    vim.api.nvim_set_current_tabpage(state.diff_tab)
+    local keep_win = vim.api.nvim_get_current_win()
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(state.diff_tab)) do
+      if win ~= keep_win then
+        pcall(vim.api.nvim_win_close, win, true)
+      end
+    end
+    state.left_win = keep_win
+    vim.api.nvim_win_set_buf(state.left_win, state.left_buf)
+  else
+    vim.cmd("tabnew")
+    state.diff_tab = vim.api.nvim_get_current_tabpage()
+    state.left_win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(state.left_win, state.left_buf)
+  end
 
   vim.cmd("rightbelow vsplit")
   state.right_win = vim.api.nvim_get_current_win()
@@ -118,13 +132,74 @@ local function ensure_diff_layout()
   vim.api.nvim_set_current_win(state.right_win)
 end
 
-local function has_qf_window_in_tab()
+local function get_qf_window_in_tab()
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    if vim.fn.getwininfo(win)[1].quickfix == 1 then
-      return true
+    local info = vim.fn.getwininfo(win)[1]
+    if info and info.quickfix == 1 then
+      return win
     end
   end
-  return false
+  return nil
+end
+
+local function sync_qf_cursor(idx)
+  vim.fn.setqflist({}, "a", { idx = idx })
+  local qf_win = get_qf_window_in_tab()
+  if qf_win and vim.api.nvim_win_is_valid(qf_win) then
+    pcall(vim.api.nvim_win_set_cursor, qf_win, { idx, 0 })
+  end
+end
+
+local function has_qf_window_in_tab()
+  return get_qf_window_in_tab() ~= nil
+end
+
+local function bind_qf_keymaps(buf)
+  vim.keymap.set("n", "<CR>", function()
+    local qf = vim.fn.getqflist({ title = 1, items = 1 })
+    if qf.title ~= QF_TITLE then
+      local key = vim.api.nvim_replace_termcodes("<CR>", true, false, true)
+      vim.api.nvim_feedkeys(key, "n", false)
+      return
+    end
+    local line = vim.fn.line(".")
+    local item = qf.items and qf.items[line]
+    if item and item.user_data and item.user_data.commitSha then
+      sync_qf_cursor(line)
+      M.open_diff(item.user_data)
+    end
+  end, { buffer = buf, silent = true, nowait = true, desc = "Open Pair Prototype commit diff split" })
+
+  vim.keymap.set("n", "]p", function()
+    local qf = vim.fn.getqflist({ title = 1 })
+    if qf.title ~= QF_TITLE then
+      return
+    end
+    M.step_delta(1)
+  end, { buffer = buf, silent = true, nowait = true, desc = "Next Pair Prototype commit" })
+
+  vim.keymap.set("n", "[p", function()
+    local qf = vim.fn.getqflist({ title = 1 })
+    if qf.title ~= QF_TITLE then
+      return
+    end
+    M.step_delta(-1)
+  end, { buffer = buf, silent = true, nowait = true, desc = "Previous Pair Prototype commit" })
+
+  vim.keymap.set("n", "q", function()
+    if state.diff_tab and vim.api.nvim_get_current_tabpage() == state.diff_tab then
+      M.close_diff()
+    else
+      vim.cmd("cclose")
+    end
+  end, { buffer = buf, silent = true, nowait = true, desc = "Close Pair Prototype diff/quickfix" })
+end
+
+local function ensure_qf_keymaps_in_tab()
+  local qf_win = get_qf_window_in_tab()
+  if qf_win and vim.api.nvim_win_is_valid(qf_win) then
+    bind_qf_keymaps(vim.api.nvim_win_get_buf(qf_win))
+  end
 end
 
 function M.ensure_autocmds()
@@ -139,20 +214,7 @@ function M.ensure_autocmds()
     group = group,
     pattern = "qf",
     callback = function(ev)
-      vim.keymap.set("n", "<CR>", function()
-        local qf = vim.fn.getqflist({ title = 1, items = 1 })
-        if qf.title ~= QF_TITLE then
-          local key = vim.api.nvim_replace_termcodes("<CR>", true, false, true)
-          vim.api.nvim_feedkeys(key, "n", false)
-          return
-        end
-        local line = vim.fn.line(".")
-        local item = qf.items and qf.items[line]
-        if item and item.user_data and item.user_data.commitSha then
-          vim.fn.setqflist({}, "r", { idx = line })
-          M.open_diff(item.user_data)
-        end
-      end, { buffer = ev.buf, silent = true, desc = "Open Pair Prototype commit diff split" })
+      bind_qf_keymaps(ev.buf)
     end,
   })
 end
@@ -198,10 +260,11 @@ function M.open_diff(step)
   local target_line = math.min(math.max(step.lnum or 1, 1), math.max(#after_lines, 1))
   pcall(vim.api.nvim_win_set_cursor, state.right_win, { target_line, 0 })
   pcall(vim.cmd, "normal! zz")
+  ensure_qf_keymaps_in_tab()
 end
 
 function M.step_delta(delta)
-  local qf = vim.fn.getqflist({ title = 1, idx = 1, items = 1 })
+  local qf = vim.fn.getqflist({ title = 1, idx = 0, items = 1 })
   if qf.title ~= QF_TITLE or not qf.items or #qf.items == 0 then
     ui.notify("No Pair Prototype commits in quickfix list. Run :PairSteps.", vim.log.levels.WARN, { title = "pair.nvim" })
     return
@@ -214,7 +277,7 @@ function M.step_delta(delta)
     next_idx = #qf.items
   end
 
-  vim.fn.setqflist({}, "r", { idx = next_idx })
+  sync_qf_cursor(next_idx)
   local item = qf.items[next_idx]
   if item and item.user_data then
     M.open_diff(item.user_data)
@@ -222,10 +285,10 @@ function M.step_delta(delta)
 end
 
 function M.open_diff_at(index)
-  local qf = vim.fn.getqflist({ title = 1, idx = 1, items = 1 })
+  local qf = vim.fn.getqflist({ title = 1, idx = 0, items = 1 })
   if qf.title ~= QF_TITLE then
     M.open_steps(false)
-    qf = vim.fn.getqflist({ title = 1, idx = 1, items = 1 })
+    qf = vim.fn.getqflist({ title = 1, idx = 0, items = 1 })
   end
 
   if not qf.items or #qf.items == 0 then
@@ -235,7 +298,7 @@ function M.open_diff_at(index)
 
   local target = index or qf.idx or 1
   target = math.min(math.max(target, 1), #qf.items)
-  vim.fn.setqflist({}, "r", { idx = target })
+  sync_qf_cursor(target)
   M.open_diff(qf.items[target].user_data)
 end
 
