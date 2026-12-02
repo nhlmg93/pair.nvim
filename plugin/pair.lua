@@ -4,27 +4,12 @@ end
 vim.g.loaded_pair_nvim = true
 
 vim.api.nvim_create_user_command("Pair", function(cmd)
-  local session = require("pair").start_session({
-    name = cmd.args ~= "" and cmd.args or nil,
-    force_new = cmd.bang,
-  })
-  local verb = session.created and "Started" or "Attached to"
-  vim.notify(
-    string.format(
-      "%s Pair session #%s (%s/%s) in %s",
-      verb,
-      tostring(session.conversationId),
-      tostring(session.provider),
-      tostring(session.modelId),
-      tostring(session.worktreePath)
-    ),
-    vim.log.levels.INFO,
-    { title = "pair.nvim" }
-  )
+  local prompt = cmd.args ~= "" and cmd.args or nil
+  require("pair").pair(prompt, { force_new = cmd.bang })
 end, {
-  nargs = "?",
+  nargs = "*",
   bang = true,
-  desc = "Establish a Pair session in a try worktree (:Pair [name], :Pair! for new)",
+  desc = "Establish a Pair session in a try worktree and optionally send a prompt immediately (:Pair [prompt], :Pair! for new)",
 })
 
 vim.api.nvim_create_user_command("PairPing", function()

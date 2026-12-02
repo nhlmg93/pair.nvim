@@ -14,6 +14,15 @@ const StartSessionOptionsSchema = Schema.Struct({
 const StartSessionArgsSchema = Schema.Tuple([Schema.optional(StartSessionOptionsSchema)])
 const decodeStartSessionArgs = Schema.decodeUnknownEffect(StartSessionArgsSchema)
 
+const SessionPromptOptionsSchema = Schema.Struct({
+  prompt: Schema.NonEmptyString,
+  repoDir: Schema.optional(Schema.NonEmptyString),
+  name: Schema.optional(Schema.String),
+  forceNew: Schema.optional(Schema.Boolean),
+})
+const SessionPromptArgsSchema = Schema.Tuple([SessionPromptOptionsSchema])
+const decodeSessionPromptArgs = Schema.decodeUnknownEffect(SessionPromptArgsSchema)
+
 const dispatchRequest = Effect.fn("RpcRouter.dispatchRequest")(function*(method: string, args: ReadonlyArray<unknown>) {
   const durable = yield* DurableService
 
@@ -36,6 +45,22 @@ const dispatchRequest = Effect.fn("RpcRouter.dispatchRequest")(function*(method:
         Effect.mapError((error) => new RpcDecodeError({ method, message: error.message }))
       )
       return yield* durable.startSession(options)
+    }
+
+    case "pair/session/prompt": {
+      const [options] = yield* decodeSessionPromptArgs(args).pipe(
+        Effect.mapError((error) => new RpcDecodeError({ method, message: error.message }))
+      )
+      const session = yield* durable.startSession({
+        repoDir: options.repoDir,
+        name: options.name,
+        forceNew: options.forceNew,
+      })
+      const result = yield* durable.ask(options.prompt)
+      return {
+        session,
+        result,
+      }
     }
 
     case "pair/ask": {
@@ -64,6 +89,22 @@ const dispatchNotification = Effect.fn("RpcRouter.dispatchNotification")(functio
   const nvim = yield* NeovimService
 
   switch (method) {
+    case "pair/session/prompt_async": {
+      const [options] = yield* decodeSessionPromptArgs(args).pipe(
+        Effect.mapError((error) => new RpcDecodeError({ method, message: error.message }))
+      )
+      const session = yield* durable.startSession({
+        repoDir: options.repoDir,
+        name: options.name,
+        forceNew: options.forceNew,
+      })
+      yield* nvim.emitEvent("session_ready", session)
+      yield* nvim.emitEvent("ask_started", { prompt: options.prompt })
+      const result = yield* durable.ask(options.prompt)
+      yield* nvim.emitEvent("ask_completed", result)
+      return
+    }
+
     case "pair/ask_async": {
       const [prompt] = yield* decodeAskArgs(args).pipe(
         Effect.mapError((error) => new RpcDecodeError({ method, message: error.message }))

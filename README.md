@@ -48,7 +48,7 @@ pnpm dev
 
 ## Commands
 
-- `:Pair [name]` — Create a `try` worktree from the current git repo and establish a Pi Durable session in it (reattaches if already active; use `:Pair!` or pass a name to start a new session).
+- `:Pair [prompt]` — Create a `try` worktree from the current git repo and establish a Pi Durable session in it (reattaches if already active). When `<prompt>` is provided, sends it immediately just like the `pi` CLI. Use `:Pair! [prompt]` to force a fresh session.
 - `:PairPing` — Verify the Node RPC backend is alive.
 - `:PairStatus` — Inspect the Pi Durable scheduler, active session, enabled tools, cwd, and storage path.
 - `:PairAsk <prompt>` — Submit a prompt to the active Pair session asynchronously.
