@@ -1,0 +1,75 @@
+local rpc = require("pair.rpc")
+
+local M = {}
+
+local defaults = {
+  node_bin = "node",
+  db_path = nil,
+  provider = nil,
+  model_id = nil,
+  instructions = nil,
+  debug = false,
+}
+
+local initialized = false
+
+local function ensure_listeners()
+  if initialized then
+    return
+  end
+  initialized = true
+
+  rpc.on("ask_started", function()
+    vim.notify("pair.nvim: thinking...", vim.log.levels.INFO)
+  end)
+
+  rpc.on("ask_completed", function(result)
+    local reply = (result and result.reply and result.reply ~= "") and result.reply or "(empty reply)"
+    vim.notify(reply, vim.log.levels.INFO, { title = "pair.nvim" })
+  end)
+
+  rpc.on("aborted", function()
+    vim.notify("pair.nvim: aborted active run", vim.log.levels.WARN)
+  end)
+
+  rpc.on("error", function(payload)
+    vim.notify("pair.nvim error: " .. vim.inspect(payload), vim.log.levels.ERROR)
+  end)
+end
+
+function M.setup(opts)
+  local merged = vim.tbl_deep_extend("force", defaults, opts or {})
+  rpc.configure(merged)
+  ensure_listeners()
+end
+
+function M.ping()
+  ensure_listeners()
+  return rpc.request("pair/ping")
+end
+
+function M.status()
+  ensure_listeners()
+  return rpc.request("pair/status")
+end
+
+function M.ask(prompt)
+  ensure_listeners()
+  rpc.notify("pair/ask_async", prompt)
+end
+
+function M.ask_sync(prompt)
+  ensure_listeners()
+  return rpc.request("pair/ask", prompt)
+end
+
+function M.abort()
+  ensure_listeners()
+  return rpc.request("pair/abort")
+end
+
+function M.stop()
+  rpc.stop()
+end
+
+return M
