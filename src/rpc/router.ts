@@ -84,6 +84,10 @@ const dispatchRequest = Effect.fn("RpcRouter.dispatchRequest")(function*(method:
       return yield* durable.resumeSession(options.conversationId)
     }
 
+    case "pair/session/transcript": {
+      return yield* durable.getTranscript()
+    }
+
     case "pair/ask": {
       const [prompt] = yield* decodeAskArgs(args).pipe(
         Effect.mapError((error) => new RpcDecodeError({ method, message: error.message }))

@@ -30,6 +30,10 @@ vim.api.nvim_create_user_command("PairResume", function()
   require("pair").pick_session()
 end, { desc = "Open a picker to resume a past Pair session" })
 
+vim.api.nvim_create_user_command("PairInspect", function()
+  require("pair").inspect()
+end, { desc = "Open a lower horizontal buffer showing the active Pair session chat" })
+
 vim.api.nvim_create_user_command("PairPing", function()
   local res = require("pair").ping()
   require("pair.ui").notify(vim.inspect(res), vim.log.levels.INFO, { title = "pair.nvim" })

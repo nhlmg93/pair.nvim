@@ -11,11 +11,14 @@ import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go"
 import {
   AssistantEntry,
   type ConversationId,
+  type Cursor,
   createRegistry,
   defineDoc,
   defineExtension,
   Harness,
+  LiveDoc,
   type ToolRegistration,
+  UserEntry,
 } from "@earendil-works/pi-durable"
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node"
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node"
@@ -119,6 +122,23 @@ export interface AskResult {
   readonly reply: string
 }
 
+export interface ChatMessage {
+  readonly id: number
+  readonly role: "user" | "assistant"
+  readonly text: string
+}
+
+export interface SessionTranscript {
+  readonly conversationId: number
+  readonly name: string | null
+  readonly worktreePath: string | null
+  readonly provider: string
+  readonly modelId: string
+  readonly running: boolean
+  readonly partial: string | null
+  readonly messages: ReadonlyArray<ChatMessage>
+}
+
 export interface DurableServiceShape {
   readonly harness: Harness
   readonly startSession: (
@@ -127,6 +147,7 @@ export interface DurableServiceShape {
   readonly continueSession: () => Effect.Effect<PiSession | null, DurableHarnessError>
   readonly listSessions: () => Effect.Effect<ReadonlyArray<SessionSummary>, DurableHarnessError>
   readonly resumeSession: (conversationId: number) => Effect.Effect<PiSession | null, DurableHarnessError>
+  readonly getTranscript: () => Effect.Effect<SessionTranscript, DurableHarnessError>
   readonly ask: (prompt: string) => Effect.Effect<AskResult, DurableHarnessError>
   readonly status: () => Effect.Effect<DurableStatus, DurableHarnessError>
   readonly abort: () => Effect.Effect<void, DurableHarnessError>
@@ -162,6 +183,29 @@ function createSanitizedEnv(): NodeJS.ProcessEnv {
 function summarizePrompt(prompt: string): string {
   const oneLine = prompt.replace(/\s+/g, " ").trim()
   return oneLine.length > 100 ? `${oneLine.slice(0, 97)}...` : oneLine
+}
+
+function extractMessageText(content: unknown): string {
+  if (typeof content === "string") {
+    return content
+  }
+  if (!Array.isArray(content)) {
+    return ""
+  }
+  const parts: string[] = []
+  for (const block of content) {
+    if (
+      block &&
+      typeof block === "object" &&
+      "type" in block &&
+      block.type === "text" &&
+      "text" in block &&
+      typeof block.text === "string"
+    ) {
+      parts.push(block.text)
+    }
+  }
+  return parts.join("\n")
 }
 
 export class DurableService extends Context.Service<DurableService, DurableServiceShape>()(
@@ -507,6 +551,66 @@ export class DurableService extends Context.Service<DurableService, DurableServi
         return yield* attachStoredSession(stored)
       })
 
+      const getTranscript = Effect.fn("DurableService.getTranscript")(function*() {
+        const conversation = yield* resolveActiveConversation()
+        const activeSession = yield* Ref.get(activeSessionRef)
+
+        return yield* Effect.tryPromise({
+          try: async (signal) => {
+            const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT)
+            const [agent, live] = await Promise.all([
+              conversation.agent(ctx),
+              harness.snapshot(LiveDoc, conversation.id, ctx),
+            ])
+
+            const messages: ChatMessage[] = []
+            let cursor: Cursor | undefined = undefined
+            while (true) {
+              const page = await conversation.entries({ order: "ascending" }, 200, cursor, ctx)
+              for (const entry of page.items) {
+                if (UserEntry.is(entry) && entry.model && entry.model.length > 0) {
+                  const message = entry.model[0]
+                  if (message && message.role === "user") {
+                    const text = extractMessageText(message.content).trim()
+                    if (text.length > 0) {
+                      messages.push({ id: entry.id, role: "user", text })
+                    }
+                  }
+                } else if (AssistantEntry.is(entry) && entry.model && entry.model.length > 0) {
+                  const message = entry.model[0]
+                  if (message && message.role === "assistant") {
+                    const text = extractMessageText(message.content).trim()
+                    if (text.length > 0) {
+                      messages.push({ id: entry.id, role: "assistant", text })
+                    }
+                  }
+                }
+              }
+              if (!page.next) {
+                break
+              }
+              cursor = page.next
+            }
+
+            const partialText = live?.generation?.message
+              ? extractMessageText(live.generation.message.content).trim()
+              : ""
+
+            return {
+              conversationId: conversation.id,
+              name: Option.isSome(activeSession) ? activeSession.value.name : null,
+              worktreePath: Option.isSome(activeSession) ? activeSession.value.worktreePath : null,
+              provider: agent.model?.provider ?? config.provider,
+              modelId: agent.model?.modelId ?? config.modelId,
+              running: live?.run !== undefined,
+              partial: partialText.length > 0 ? partialText : null,
+              messages,
+            }
+          },
+          catch: (cause) => new DurableHarnessError({ operation: "getTranscript", cause }),
+        })
+      })
+
       const ask = Effect.fn("DurableService.ask")(function*(prompt: string) {
         const conversation = yield* resolveActiveConversation()
         yield* touchSession(conversation.id, prompt)
@@ -599,6 +703,7 @@ export class DurableService extends Context.Service<DurableService, DurableServi
         continueSession,
         listSessions,
         resumeSession,
+        getTranscript,
         ask,
         status,
         abort,
