@@ -30,9 +30,13 @@ vim.api.nvim_create_user_command("PairResume", function()
   require("pair").pick_session()
 end, { desc = "Open a picker to resume a past Pair session" })
 
-vim.api.nvim_create_user_command("PairInspect", function()
-  require("pair").inspect()
-end, { desc = "Open a lower horizontal buffer showing the active Pair session chat" })
+vim.api.nvim_create_user_command("PairTranscript", function()
+  require("pair").open_transcript()
+end, { desc = "Open a lower horizontal buffer showing the active Pair session transcript" })
+
+vim.api.nvim_create_user_command("PiTranscript", function()
+  require("pair").open_transcript()
+end, { desc = "Open a lower horizontal buffer showing the active Pair session transcript" })
 
 vim.api.nvim_create_user_command("PairPing", function()
   local res = require("pair").ping()

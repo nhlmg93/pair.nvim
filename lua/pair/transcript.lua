@@ -18,17 +18,26 @@ end
 local function format_chat(transcript)
   local lines = {}
   local messages = (transcript and not is_nil(transcript.messages)) and transcript.messages or {}
+  local prev_role = nil
 
   for idx, msg in ipairs(messages) do
-    if idx > 1 then
+    if msg.role == "tool" then
+      if idx > 1 and prev_role ~= "tool" then
+        table.insert(lines, "")
+      end
+      table.insert(lines, "> " .. tostring(msg.text or ""))
+    else
+      if idx > 1 then
+        table.insert(lines, "")
+      end
+      local heading = msg.role == "user" and "## You" or (msg.role == "error" and "## Error" or "## Pair")
+      table.insert(lines, heading)
       table.insert(lines, "")
+      for _, line in ipairs(split_lines(msg.text)) do
+        table.insert(lines, line)
+      end
     end
-    local heading = msg.role == "user" and "## You" or (msg.role == "error" and "## Error" or "## Pair")
-    table.insert(lines, heading)
-    table.insert(lines, "")
-    for _, line in ipairs(split_lines(msg.text)) do
-      table.insert(lines, line)
-    end
+    prev_role = msg.role
   end
 
   if transcript and transcript.running then
@@ -59,7 +68,7 @@ local function ensure_buf()
   end
 
   local buf = vim.api.nvim_create_buf(false, true)
-  pcall(vim.api.nvim_buf_set_name, buf, "pair://chat")
+  pcall(vim.api.nvim_buf_set_name, buf, "pair://transcript")
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].bufhidden = "hide"
   vim.bo[buf].swapfile = false
@@ -68,11 +77,11 @@ local function ensure_buf()
 
   vim.keymap.set("n", "q", function()
     M.close()
-  end, { buffer = buf, silent = true, desc = "Close Pair inspect window" })
+  end, { buffer = buf, silent = true, desc = "Close Pair transcript window" })
 
   vim.keymap.set("n", "r", function()
     M.refresh()
-  end, { buffer = buf, silent = true, desc = "Refresh Pair chat" })
+  end, { buffer = buf, silent = true, desc = "Refresh Pair transcript" })
 
   state.buf = buf
   return buf
@@ -112,7 +121,7 @@ local function render(transcript)
     local session_label = transcript and ("#" .. tostring(transcript.conversationId)) or ""
     local model_label = transcript and (tostring(transcript.provider) .. "/" .. tostring(transcript.modelId)) or ""
     local running_label = (transcript and transcript.running) and " [thinking...]" or ""
-    vim.wo[state.win].winbar = string.format(" Pair Chat %s (%s)%s", session_label, model_label, running_label)
+    vim.wo[state.win].winbar = string.format(" Pair Transcript %s (%s)%s", session_label, model_label, running_label)
 
     local last_line = math.max(#lines, 1)
     pcall(vim.api.nvim_win_set_cursor, state.win, { last_line, 0 })

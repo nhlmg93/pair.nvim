@@ -18,6 +18,7 @@ import {
   Harness,
   LiveDoc,
   type ToolRegistration,
+  ToolResultEntry,
   UserEntry,
 } from "@earendil-works/pi-durable"
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node"
@@ -125,8 +126,11 @@ export interface AskResult {
 
 export interface ChatMessage {
   readonly id: number
-  readonly role: "user" | "assistant" | "error"
+  readonly role: "user" | "assistant" | "tool" | "error"
   readonly text: string
+  readonly toolName?: string
+  readonly isError?: boolean
+  readonly durationMs?: number
 }
 
 export interface SessionTranscript {
@@ -184,6 +188,52 @@ function createSanitizedEnv(): NodeJS.ProcessEnv {
 function summarizePrompt(prompt: string): string {
   const oneLine = prompt.replace(/\s+/g, " ").trim()
   return oneLine.length > 100 ? `${oneLine.slice(0, 97)}...` : oneLine
+}
+
+function formatToolCallSummary(name: string, args: unknown): string {
+  if (!args || typeof args !== "object") {
+    return `**${name}**`
+  }
+  const record = args as Record<string, unknown>
+  if ((name === "read" || name === "write" || name === "edit" || name === "ls") && typeof record.path === "string") {
+    return `**${name}** \`${record.path}\``
+  }
+  if (name === "ls") {
+    return "**ls** `.`"
+  }
+  if (name === "find" && typeof record.pattern === "string") {
+    const dir = typeof record.path === "string" && record.path.length > 0 ? ` in \`${record.path}\`` : ""
+    return `**find** \`${record.pattern}\`${dir}`
+  }
+  const compact = JSON.stringify(args)
+  const clipped = compact.length > 80 ? `${compact.slice(0, 77)}...` : compact
+  return `**${name}** \`${clipped}\``
+}
+
+function extractToolCalls(content: unknown): Array<{ readonly id: string; readonly name: string; readonly arguments: unknown }> {
+  if (!Array.isArray(content)) {
+    return []
+  }
+  const calls: Array<{ readonly id: string; readonly name: string; readonly arguments: unknown }> = []
+  for (const block of content) {
+    if (
+      block &&
+      typeof block === "object" &&
+      "type" in block &&
+      block.type === "toolCall" &&
+      "id" in block &&
+      typeof block.id === "string" &&
+      "name" in block &&
+      typeof block.name === "string"
+    ) {
+      calls.push({
+        id: block.id,
+        name: block.name,
+        arguments: "arguments" in block ? block.arguments : undefined,
+      })
+    }
+  }
+  return calls
 }
 
 function extractMessageText(content: unknown): string {
@@ -564,35 +614,77 @@ export class DurableService extends Context.Service<DurableService, DurableServi
               harness.snapshot(LiveDoc, conversation.id, ctx),
             ])
 
-            const messages: ChatMessage[] = []
+            const allEntries: Array<Awaited<ReturnType<typeof conversation.entries>>["items"][number]> = []
             let cursor: Cursor | undefined = undefined
             while (true) {
               const page = await conversation.entries({ order: "ascending" }, 200, cursor, ctx)
-              for (const entry of page.items) {
-                if (UserEntry.is(entry) && entry.model && entry.model.length > 0) {
-                  const message = entry.model[0]
-                  if (message && message.role === "user") {
-                    const text = extractMessageText(message.content).trim()
-                    if (text.length > 0) {
-                      messages.push({ id: entry.id, role: "user", text })
-                    }
-                  }
-                } else if (AssistantEntry.is(entry) && entry.model && entry.model.length > 0) {
-                  const message = entry.model[0]
-                  if (message && message.role === "assistant") {
-                    const text = extractMessageText(message.content).trim()
-                    if (text.length > 0) {
-                      messages.push({ id: entry.id, role: "assistant", text })
-                    } else if (message.stopReason === "error" && message.errorMessage) {
-                      messages.push({ id: entry.id, role: "error", text: message.errorMessage })
-                    }
-                  }
-                }
-              }
+              allEntries.push(...page.items)
               if (!page.next) {
                 break
               }
               cursor = page.next
+            }
+
+            const toolResults = new Map<
+              string,
+              { readonly isError: boolean; readonly durationMs?: number; readonly text: string }
+            >()
+            for (const entry of allEntries) {
+              if (ToolResultEntry.is(entry) && entry.model && entry.model.length > 0) {
+                const msg = entry.model[0]
+                if (msg && msg.role === "toolResult" && typeof msg.toolCallId === "string") {
+                  const durationMs =
+                    "durationMs" in msg && typeof msg.durationMs === "number" ? msg.durationMs : undefined
+                  toolResults.set(msg.toolCallId, {
+                    isError: Boolean(msg.isError),
+                    ...(durationMs !== undefined ? { durationMs } : {}),
+                    text: extractMessageText(msg.content).trim(),
+                  })
+                }
+              }
+            }
+
+            const messages: ChatMessage[] = []
+            for (const entry of allEntries) {
+              if (UserEntry.is(entry) && entry.model && entry.model.length > 0) {
+                const message = entry.model[0]
+                if (message && message.role === "user") {
+                  const text = extractMessageText(message.content).trim()
+                  if (text.length > 0) {
+                    messages.push({ id: entry.id, role: "user", text })
+                  }
+                }
+              } else if (AssistantEntry.is(entry) && entry.model && entry.model.length > 0) {
+                const message = entry.model[0]
+                if (message && message.role === "assistant") {
+                  const text = extractMessageText(message.content).trim()
+                  if (text.length > 0) {
+                    messages.push({ id: entry.id, role: "assistant", text })
+                  }
+                  const toolCalls = extractToolCalls(message.content)
+                  for (const call of toolCalls) {
+                    const result = toolResults.get(call.id)
+                    const summary = formatToolCallSummary(call.name, call.arguments)
+                    const durationSuffix =
+                      result?.durationMs !== undefined ? ` (${result.durationMs}ms)` : ""
+                    const errorSuffix =
+                      result?.isError
+                        ? ` — error: ${result.text.split("\n")[0] ?? "failed"}`
+                        : ""
+                    messages.push({
+                      id: entry.id,
+                      role: "tool",
+                      toolName: call.name,
+                      ...(result?.isError !== undefined ? { isError: result.isError } : {}),
+                      ...(result?.durationMs !== undefined ? { durationMs: result.durationMs } : {}),
+                      text: `${summary}${durationSuffix}${errorSuffix}`,
+                    })
+                  }
+                  if (text.length === 0 && toolCalls.length === 0 && message.stopReason === "error" && message.errorMessage) {
+                    messages.push({ id: entry.id, role: "error", text: message.errorMessage })
+                  }
+                }
+              }
             }
 
             const partialText = live?.generation?.message

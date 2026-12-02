@@ -55,7 +55,7 @@ pnpm dev
 - `:Pair [prompt]` — When `ui` is `"snacks"` or `"mini"` and no prompt is given, opens a centered input box; submitting starts/attaches a `try` worktree session and sends the prompt immediately. When `ui` is unset (`nil`), `:Pair` starts/attaches the session and `:Pair <prompt>` sends prompts via the command line. Use `:Pair! [prompt]` to force a fresh session.
 - `:PairContinue` — Continue the most recent Pair session left off (persisted in Pi Durable SQLite across restarts).
 - `:PairResume` — Open a picker (`snacks.picker` / `mini.pick` / `vim.ui.select`) to choose and resume a past Pair session.
-- `:PairInspect` — Open a lower horizontal scratch Markdown buffer showing just the active session's chat (auto-refreshes on new messages; press `r` to refresh, `q` to close).
+- `:PairTranscript` (alias `:PiTranscript`) — Open a lower horizontal scratch Markdown buffer showing the active session's chat and tool calls (auto-refreshes on new messages; press `r` to refresh, `q` to close).
 - `:PairPing` — Verify the Node RPC backend is alive.
 - `:PairStatus` — Inspect the Pi Durable scheduler, active session, enabled tools, cwd, and storage path.
 - `:PairAsk <prompt>` — Submit a prompt to the active Pair session asynchronously.

@@ -1,4 +1,4 @@
-local inspect = require("pair.inspect")
+local transcript_ui = require("pair.transcript")
 local rpc = require("pair.rpc")
 local ui = require("pair.ui")
 
@@ -51,12 +51,12 @@ local function ensure_listeners()
       local verb = session.created and "Started" or "Attached to"
       notify_session(verb, session)
     end
-    inspect.refresh_if_open()
+    transcript_ui.refresh_if_open()
   end)
 
   rpc.on("ask_started", function()
     ui.notify("pair.nvim: thinking...", vim.log.levels.INFO, { title = "pair.nvim" })
-    inspect.refresh_if_open()
+    transcript_ui.refresh_if_open()
   end)
 
   rpc.on("ask_completed", function(result)
@@ -66,17 +66,17 @@ local function ensure_listeners()
       local reply = (result and result.reply and result.reply ~= "") and result.reply or "(empty reply)"
       ui.notify(reply, vim.log.levels.INFO, { title = "pair.nvim" })
     end
-    inspect.refresh_if_open()
+    transcript_ui.refresh_if_open()
   end)
 
   rpc.on("aborted", function()
     ui.notify("pair.nvim: aborted active run", vim.log.levels.WARN, { title = "pair.nvim" })
-    inspect.refresh_if_open()
+    transcript_ui.refresh_if_open()
   end)
 
   rpc.on("error", function(payload)
     ui.notify("pair.nvim error: " .. vim.inspect(payload), vim.log.levels.ERROR, { title = "pair.nvim" })
-    inspect.refresh_if_open()
+    transcript_ui.refresh_if_open()
   end)
 end
 
@@ -169,7 +169,7 @@ function M.continue_session()
   if is_nil(res) then
     return nil
   end
-  inspect.refresh_if_open()
+  transcript_ui.refresh_if_open()
   return res
 end
 
@@ -181,13 +181,13 @@ function M.resume_session(conversation_id)
   if is_nil(res) then
     return nil
   end
-  inspect.refresh_if_open()
+  transcript_ui.refresh_if_open()
   return res
 end
 
-function M.inspect()
+function M.open_transcript()
   ensure_listeners()
-  return inspect.open()
+  return transcript_ui.open()
 end
 
 function M.transcript()
