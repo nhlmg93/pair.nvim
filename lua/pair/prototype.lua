@@ -6,11 +6,11 @@ local M = {}
 local QF_TITLE = "Pair Prototype"
 
 local state = {
-  diff_tab = nil,
   left_win = nil,
   right_win = nil,
   left_buf = nil,
   right_buf = nil,
+  prev_buf = nil,
   autocmds_installed = false,
 }
 
@@ -88,35 +88,61 @@ local function ensure_diff_buffers()
   end
 end
 
+local function get_qf_window_in_tab()
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local info = vim.fn.getwininfo(win)[1]
+    if info and info.quickfix == 1 then
+      return win
+    end
+  end
+  return nil
+end
+
+local function is_win_in_current_tab(win)
+  if not (win and vim.api.nvim_win_is_valid(win)) then
+    return false
+  end
+  return vim.api.nvim_win_get_tabpage(win) == vim.api.nvim_get_current_tabpage()
+end
+
+local function find_normal_win_in_tab()
+  local cur = vim.api.nvim_get_current_win()
+  local cur_info = vim.fn.getwininfo(cur)[1]
+  if cur_info and cur_info.quickfix == 0 and vim.api.nvim_win_get_config(cur).relative == "" then
+    return cur
+  end
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local info = vim.fn.getwininfo(win)[1]
+    if info and info.quickfix == 0 and vim.api.nvim_win_get_config(win).relative == "" then
+      return win
+    end
+  end
+  return nil
+end
+
 local function ensure_diff_layout()
   ensure_diff_buffers()
 
-  local valid_tab = state.diff_tab and vim.api.nvim_tabpage_is_valid(state.diff_tab)
-  local valid_left = state.left_win and vim.api.nvim_win_is_valid(state.left_win)
-  local valid_right = state.right_win and vim.api.nvim_win_is_valid(state.right_win)
-
-  if valid_tab and valid_left and valid_right then
-    vim.api.nvim_set_current_tabpage(state.diff_tab)
+  if is_win_in_current_tab(state.left_win) and is_win_in_current_tab(state.right_win) then
+    vim.api.nvim_win_set_buf(state.left_win, state.left_buf)
+    vim.api.nvim_win_set_buf(state.right_win, state.right_buf)
     return
   end
 
-  if valid_tab then
-    -- Reuse the existing diff tab instead of spawning extra tabs.
-    vim.api.nvim_set_current_tabpage(state.diff_tab)
-    local keep_win = vim.api.nvim_get_current_win()
-    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(state.diff_tab)) do
-      if win ~= keep_win then
-        pcall(vim.api.nvim_win_close, win, true)
-      end
-    end
-    state.left_win = keep_win
-    vim.api.nvim_win_set_buf(state.left_win, state.left_buf)
-  else
-    vim.cmd("tabnew")
-    state.diff_tab = vim.api.nvim_get_current_tabpage()
-    state.left_win = vim.api.nvim_get_current_win()
-    vim.api.nvim_win_set_buf(state.left_win, state.left_buf)
+  local host_win = find_normal_win_in_tab()
+  if not host_win then
+    vim.cmd("topleft split")
+    host_win = vim.api.nvim_get_current_win()
   end
+
+  local current_buf = vim.api.nvim_win_get_buf(host_win)
+  if current_buf ~= state.left_buf and current_buf ~= state.right_buf then
+    state.prev_buf = current_buf
+  end
+
+  state.left_win = host_win
+  vim.api.nvim_set_current_win(state.left_win)
+  vim.api.nvim_win_set_buf(state.left_win, state.left_buf)
 
   vim.cmd("rightbelow vsplit")
   state.right_win = vim.api.nvim_get_current_win()
@@ -126,20 +152,6 @@ local function ensure_diff_layout()
   vim.cmd("diffthis")
   vim.api.nvim_set_current_win(state.right_win)
   vim.cmd("diffthis")
-
-  -- Keep the quickfix list visible right below the side-by-side diff.
-  vim.cmd("botright copen 8")
-  vim.api.nvim_set_current_win(state.right_win)
-end
-
-local function get_qf_window_in_tab()
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    local info = vim.fn.getwininfo(win)[1]
-    if info and info.quickfix == 1 then
-      return win
-    end
-  end
-  return nil
 end
 
 local function sync_qf_cursor(idx)
@@ -187,12 +199,8 @@ local function bind_qf_keymaps(buf)
   end, { buffer = buf, silent = true, nowait = true, desc = "Previous Pair Prototype commit" })
 
   vim.keymap.set("n", "q", function()
-    if state.diff_tab and vim.api.nvim_get_current_tabpage() == state.diff_tab then
-      M.close_diff()
-    else
-      vim.cmd("cclose")
-    end
-  end, { buffer = buf, silent = true, nowait = true, desc = "Close Pair Prototype diff/quickfix" })
+    vim.cmd("cclose")
+  end, { buffer = buf, silent = true, nowait = true, desc = "Close quickfix window" })
 end
 
 local function ensure_qf_keymaps_in_tab()
@@ -232,11 +240,8 @@ function M.open_diff(step)
   local after_lines = git_show_lines(step.worktreePath, step.commitSha, step.path)
   local ft = vim.filetype.match({ filename = step.path }) or ""
 
-  local before_name = string.format("pair://before/%s/%s", short_sha(step.baseSha), step.path)
-  local after_name = string.format("pair://after/%s/%s", short_sha(step.commitSha), step.path)
-
-  configure_diff_buf(state.left_buf, before_name, ft, before_lines)
-  configure_diff_buf(state.right_buf, after_name, ft, after_lines)
+  configure_diff_buf(state.left_buf, "pair://prototype/before", ft, before_lines)
+  configure_diff_buf(state.right_buf, "pair://prototype/after", ft, after_lines)
 
   local before_label = existed
       and string.format(" Before (%s) · %s", short_sha(step.baseSha), step.path)
@@ -303,22 +308,26 @@ function M.open_diff_at(index)
 end
 
 function M.close_diff()
-  if state.diff_tab and vim.api.nvim_tabpage_is_valid(state.diff_tab) then
-    if #vim.api.nvim_list_tabpages() > 1 then
-      vim.api.nvim_set_current_tabpage(state.diff_tab)
-      vim.cmd("tabclose")
+  if state.right_win and vim.api.nvim_win_is_valid(state.right_win) then
+    vim.api.nvim_set_current_win(state.right_win)
+    vim.cmd("diffoff")
+    pcall(vim.api.nvim_win_close, state.right_win, true)
+  end
+
+  if state.left_win and vim.api.nvim_win_is_valid(state.left_win) then
+    vim.api.nvim_set_current_win(state.left_win)
+    vim.cmd("diffoff")
+    vim.wo[state.left_win].winbar = ""
+    if state.prev_buf and vim.api.nvim_buf_is_valid(state.prev_buf) then
+      vim.api.nvim_win_set_buf(state.left_win, state.prev_buf)
     else
-      if state.left_win and vim.api.nvim_win_is_valid(state.left_win) then
-        pcall(vim.api.nvim_win_close, state.left_win, true)
-      end
-      if state.right_win and vim.api.nvim_win_is_valid(state.right_win) then
-        pcall(vim.api.nvim_win_close, state.right_win, true)
-      end
+      vim.cmd("enew")
     end
   end
-  state.diff_tab = nil
+
   state.left_win = nil
   state.right_win = nil
+  state.prev_buf = nil
 end
 
 function M.set_steps(steps, open_qf)
@@ -336,6 +345,7 @@ function M.set_steps(steps, open_qf)
   if open_qf and #items > 0 then
     local prev_win = vim.api.nvim_get_current_win()
     vim.cmd("botright copen 8")
+    ensure_qf_keymaps_in_tab()
     if vim.api.nvim_win_is_valid(prev_win) then
       vim.api.nvim_set_current_win(prev_win)
     end
@@ -362,6 +372,7 @@ function M.on_step(step)
     if not has_qf_window_in_tab() then
       local prev_win = vim.api.nvim_get_current_win()
       vim.cmd("botright copen 8")
+      ensure_qf_keymaps_in_tab()
       if vim.api.nvim_win_is_valid(prev_win) then
         vim.api.nvim_set_current_win(prev_win)
       end
@@ -393,6 +404,7 @@ function M.open_steps(open_qf)
   M.set_steps(steps, open_qf)
   if open_qf then
     vim.cmd("botright copen 8")
+    ensure_qf_keymaps_in_tab()
   end
   return steps
 end
