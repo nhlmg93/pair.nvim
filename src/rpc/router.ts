@@ -14,6 +14,12 @@ const StartSessionOptionsSchema = Schema.Struct({
 const StartSessionArgsSchema = Schema.Tuple([Schema.optional(StartSessionOptionsSchema)])
 const decodeStartSessionArgs = Schema.decodeUnknownEffect(StartSessionArgsSchema)
 
+const ResumeSessionOptionsSchema = Schema.Struct({
+  conversationId: Schema.Int,
+})
+const ResumeSessionArgsSchema = Schema.Tuple([ResumeSessionOptionsSchema])
+const decodeResumeSessionArgs = Schema.decodeUnknownEffect(ResumeSessionArgsSchema)
+
 const dispatchRequest = Effect.fn("RpcRouter.dispatchRequest")(function*(method: string, args: ReadonlyArray<unknown>) {
   const durable = yield* DurableService
 
@@ -36,6 +42,21 @@ const dispatchRequest = Effect.fn("RpcRouter.dispatchRequest")(function*(method:
         Effect.mapError((error) => new RpcDecodeError({ method, message: error.message }))
       )
       return yield* durable.startSession(options)
+    }
+
+    case "pair/session/continue": {
+      return yield* durable.continueSession()
+    }
+
+    case "pair/session/list": {
+      return yield* durable.listSessions()
+    }
+
+    case "pair/session/resume": {
+      const [options] = yield* decodeResumeSessionArgs(args).pipe(
+        Effect.mapError((error) => new RpcDecodeError({ method, message: error.message }))
+      )
+      return yield* durable.resumeSession(options.conversationId)
     }
 
     case "pair/ask": {

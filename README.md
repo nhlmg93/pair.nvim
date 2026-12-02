@@ -49,6 +49,8 @@ pnpm dev
 ## Commands
 
 - `:Pair [name]` — Create a `try` worktree from the current git repo and establish a Pi Durable session in it (reattaches if already active; use `:Pair!` or pass a name to start a new session).
+- `:PairContinue` — Continue the most recent Pair session left off (persisted in Pi Durable SQLite across restarts).
+- `:PairResume` — Open a `vim.ui.select` picker to choose and resume a past Pair session.
 - `:PairPing` — Verify the Node RPC backend is alive.
 - `:PairStatus` — Inspect the Pi Durable scheduler, active session, enabled tools, cwd, and storage path.
 - `:PairAsk <prompt>` — Submit a prompt to the active Pair session asynchronously.

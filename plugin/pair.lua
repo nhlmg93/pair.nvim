@@ -4,28 +4,36 @@ end
 vim.g.loaded_pair_nvim = true
 
 vim.api.nvim_create_user_command("Pair", function(cmd)
-  local session = require("pair").start_session({
+  local pair = require("pair")
+  local session = pair.start_session({
     name = cmd.args ~= "" and cmd.args or nil,
     force_new = cmd.bang,
   })
   local verb = session.created and "Started" or "Attached to"
-  vim.notify(
-    string.format(
-      "%s Pair session #%s (%s/%s) in %s",
-      verb,
-      tostring(session.conversationId),
-      tostring(session.provider),
-      tostring(session.modelId),
-      tostring(session.worktreePath)
-    ),
-    vim.log.levels.INFO,
-    { title = "pair.nvim" }
-  )
+  pair._notify_session(verb, session)
 end, {
   nargs = "?",
   bang = true,
   desc = "Establish a Pair session in a try worktree (:Pair [name], :Pair! for new)",
 })
+
+vim.api.nvim_create_user_command("PairContinue", function()
+  local pair = require("pair")
+  local session = pair.continue_session()
+  if not session then
+    vim.notify(
+      "No previous Pair session found to continue. Run :Pair to start one.",
+      vim.log.levels.WARN,
+      { title = "pair.nvim" }
+    )
+    return
+  end
+  pair._notify_session("Continued", session)
+end, { desc = "Continue the most recent Pair session left off" })
+
+vim.api.nvim_create_user_command("PairResume", function()
+  require("pair").pick_session()
+end, { desc = "Open a picker to resume a past Pair session" })
 
 vim.api.nvim_create_user_command("PairPing", function()
   local res = require("pair").ping()
