@@ -60,8 +60,12 @@ local function ensure_listeners()
   end)
 
   rpc.on("ask_completed", function(result)
-    local reply = (result and result.reply and result.reply ~= "") and result.reply or "(empty reply)"
-    ui.notify(reply, vim.log.levels.INFO, { title = "pair.nvim" })
+    if result and not is_nil(result.error) and result.error ~= "" then
+      ui.notify("pair.nvim error: " .. tostring(result.error), vim.log.levels.ERROR, { title = "pair.nvim" })
+    else
+      local reply = (result and result.reply and result.reply ~= "") and result.reply or "(empty reply)"
+      ui.notify(reply, vim.log.levels.INFO, { title = "pair.nvim" })
+    end
     inspect.refresh_if_open()
   end)
 

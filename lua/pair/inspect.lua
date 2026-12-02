@@ -23,7 +23,7 @@ local function format_chat(transcript)
     if idx > 1 then
       table.insert(lines, "")
     end
-    local heading = msg.role == "user" and "## You" or "## Pair"
+    local heading = msg.role == "user" and "## You" or (msg.role == "error" and "## Error" or "## Pair")
     table.insert(lines, heading)
     table.insert(lines, "")
     for _, line in ipairs(split_lines(msg.text)) do

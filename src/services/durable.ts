@@ -120,11 +120,12 @@ export interface AskResult {
   readonly submissionId: number
   readonly status: string
   readonly reply: string
+  readonly error: string | null
 }
 
 export interface ChatMessage {
   readonly id: number
-  readonly role: "user" | "assistant"
+  readonly role: "user" | "assistant" | "error"
   readonly text: string
 }
 
@@ -582,6 +583,8 @@ export class DurableService extends Context.Service<DurableService, DurableServi
                     const text = extractMessageText(message.content).trim()
                     if (text.length > 0) {
                       messages.push({ id: entry.id, role: "assistant", text })
+                    } else if (message.stopReason === "error" && message.errorMessage) {
+                      messages.push({ id: entry.id, role: "error", text: message.errorMessage })
                     }
                   }
                 }
@@ -627,18 +630,28 @@ export class DurableService extends Context.Service<DurableService, DurableServi
             const settled = await submission.wait(ctx)
 
             let reply = ""
+            let error: string | null = null
             const page = await conversation.entries({}, 20, undefined, ctx)
             for (const entry of page.items) {
               if (AssistantEntry.is(entry) && entry.model && entry.model.length > 0) {
                 const message = entry.model[0]
                 if (message && message.role === "assistant") {
-                  reply = message.content
-                    .filter((part): part is { type: "text"; text: string } => part.type === "text")
-                    .map((part) => part.text)
-                    .join("\n")
+                  reply = extractMessageText(message.content)
+                  if (message.stopReason === "error" && message.errorMessage) {
+                    error = message.errorMessage
+                  }
                   break
                 }
               }
+            }
+
+            if (!error && settled.status === "unanswered") {
+              error =
+                typeof settled.detail === "string"
+                  ? settled.detail
+                  : settled.detail !== undefined
+                    ? JSON.stringify(settled.detail)
+                    : (settled.reason ?? "Request went unanswered")
             }
 
             return {
@@ -646,6 +659,7 @@ export class DurableService extends Context.Service<DurableService, DurableServi
               submissionId: submission.id,
               status: settled.status,
               reply,
+              error,
             }
           },
           catch: (cause) => new DurableHarnessError({ operation: "ask", cause }),
