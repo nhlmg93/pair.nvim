@@ -36,6 +36,8 @@ pnpm dev
     -- data_dir = vim.fn.stdpath("data") .. "/pair",
     -- db_path = vim.fn.stdpath("data") .. "/pair/durable.sqlite",
     -- cwd = vim.fn.getcwd(),
+    -- try_bin = "try",
+    -- try_path = nil, -- defaults to $TRY_PATH or ~/src/tries
     -- provider = "opencode-go",
     -- model_id = "deepseek-v4.1-flash",
     -- api_key = nil, -- or set PAIR_API_KEY / OPENCODE_API_KEY
@@ -46,8 +48,9 @@ pnpm dev
 
 ## Commands
 
+- `:Pair [name]` — Create a `try` worktree from the current git repo and establish a Pi Durable session in it (reattaches if already active; use `:Pair!` or pass a name to start a new session).
 - `:PairPing` — Verify the Node RPC backend is alive.
-- `:PairStatus` — Inspect the Pi Durable scheduler, enabled tools, cwd, and storage path.
-- `:PairAsk <prompt>` — Submit a prompt to the durable root conversation asynchronously.
+- `:PairStatus` — Inspect the Pi Durable scheduler, active session, enabled tools, cwd, and storage path.
+- `:PairAsk <prompt>` — Submit a prompt to the active Pair session asynchronously.
 - `:PairAbort` — Abort the active durable run.
 - `:PairStop` — Gracefully stop the Node RPC backend.

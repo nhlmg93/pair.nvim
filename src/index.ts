@@ -4,16 +4,19 @@ import { PairConfig } from "./config.ts"
 import { serveNeovimRpc } from "./rpc/router.ts"
 import { DurableService } from "./services/durable.ts"
 import { NeovimService } from "./services/neovim.ts"
+import { TryService } from "./services/try.ts"
 
 // Neovim msgpack-rpc owns stdout; all logs must write strictly to stderr.
 const StderrLogger = Logger.make((options) => {
   process.stderr.write(`${Logger.formatSimple.log(options)}\n`)
 })
 
-const AppLayer = Layer.merge(
-  DurableService.layer.pipe(Layer.provide(PairConfig.layer)),
-  NeovimService.layer
-).pipe(
+const DurableLayer = DurableService.layer.pipe(
+  Layer.provide(TryService.layer),
+  Layer.provide(PairConfig.layer)
+)
+
+const AppLayer = Layer.merge(DurableLayer, NeovimService.layer).pipe(
   Layer.provide(Logger.layer([StderrLogger]))
 )
 

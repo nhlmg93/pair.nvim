@@ -7,6 +7,8 @@ local defaults = {
   data_dir = nil,
   db_path = nil,
   cwd = nil,
+  try_bin = nil,
+  try_path = nil,
   provider = nil,
   model_id = nil,
   api_key = nil,
@@ -54,6 +56,21 @@ end
 function M.status()
   ensure_listeners()
   return rpc.request("pair/status")
+end
+
+function M.start_session(opts)
+  ensure_listeners()
+  opts = opts or {}
+  local payload = {
+    repoDir = opts.repo_dir or vim.fn.getcwd(),
+  }
+  if opts.name and opts.name ~= "" then
+    payload.name = opts.name
+  end
+  if opts.force_new then
+    payload.forceNew = true
+  end
+  return rpc.request("pair/session/start", payload)
 end
 
 function M.ask(prompt)

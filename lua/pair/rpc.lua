@@ -33,6 +33,12 @@ local function build_env(opts)
   if opts.instructions then
     env.PAIR_INSTRUCTIONS = opts.instructions
   end
+  if opts.try_bin then
+    env.PAIR_TRY_BIN = opts.try_bin
+  end
+  if opts.try_path then
+    env.PAIR_TRY_PATH = opts.try_path
+  end
   return env
 end
 

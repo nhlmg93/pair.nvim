@@ -3,6 +3,30 @@ if vim.g.loaded_pair_nvim then
 end
 vim.g.loaded_pair_nvim = true
 
+vim.api.nvim_create_user_command("Pair", function(cmd)
+  local session = require("pair").start_session({
+    name = cmd.args ~= "" and cmd.args or nil,
+    force_new = cmd.bang,
+  })
+  local verb = session.created and "Started" or "Attached to"
+  vim.notify(
+    string.format(
+      "%s Pair session #%s (%s/%s) in %s",
+      verb,
+      tostring(session.conversationId),
+      tostring(session.provider),
+      tostring(session.modelId),
+      tostring(session.worktreePath)
+    ),
+    vim.log.levels.INFO,
+    { title = "pair.nvim" }
+  )
+end, {
+  nargs = "?",
+  bang = true,
+  desc = "Establish a Pair session in a try worktree (:Pair [name], :Pair! for new)",
+})
+
 vim.api.nvim_create_user_command("PairPing", function()
   local res = require("pair").ping()
   vim.notify(vim.inspect(res), vim.log.levels.INFO, { title = "pair.nvim" })
@@ -15,11 +39,11 @@ end, { desc = "Inspect the pair.nvim Pi Durable harness status" })
 
 vim.api.nvim_create_user_command("PairAsk", function(cmd)
   require("pair").ask(cmd.args)
-end, { nargs = "+", desc = "Send a prompt to the pair.nvim durable agent" })
+end, { nargs = "+", desc = "Send a prompt to the active Pair session" })
 
 vim.api.nvim_create_user_command("PairAbort", function()
   require("pair").abort()
-end, { desc = "Abort the active pair.nvim durable agent run" })
+end, { desc = "Abort the active Pair session run" })
 
 vim.api.nvim_create_user_command("PairStop", function()
   require("pair").stop()

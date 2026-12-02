@@ -6,6 +6,14 @@ import { NeovimService, type RpcMessage } from "../services/neovim.ts"
 const AskArgsSchema = Schema.Tuple([Schema.NonEmptyString])
 const decodeAskArgs = Schema.decodeUnknownEffect(AskArgsSchema)
 
+const StartSessionOptionsSchema = Schema.Struct({
+  repoDir: Schema.optional(Schema.NonEmptyString),
+  name: Schema.optional(Schema.String),
+  forceNew: Schema.optional(Schema.Boolean),
+})
+const StartSessionArgsSchema = Schema.Tuple([Schema.optional(StartSessionOptionsSchema)])
+const decodeStartSessionArgs = Schema.decodeUnknownEffect(StartSessionArgsSchema)
+
 const dispatchRequest = Effect.fn("RpcRouter.dispatchRequest")(function*(method: string, args: ReadonlyArray<unknown>) {
   const durable = yield* DurableService
 
@@ -20,6 +28,14 @@ const dispatchRequest = Effect.fn("RpcRouter.dispatchRequest")(function*(method:
 
     case "pair/status": {
       return yield* durable.status()
+    }
+
+    case "pair/session/start": {
+      const normalizedArgs = args.length === 0 ? [undefined] : args
+      const [options] = yield* decodeStartSessionArgs(normalizedArgs).pipe(
+        Effect.mapError((error) => new RpcDecodeError({ method, message: error.message }))
+      )
+      return yield* durable.startSession(options)
     }
 
     case "pair/ask": {
