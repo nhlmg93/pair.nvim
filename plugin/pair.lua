@@ -12,6 +12,24 @@ end, {
   desc = "Open centered Pair input (when ui is set) or run :Pair <prompt> in a try worktree (:Pair! for new session)",
 })
 
+vim.api.nvim_create_user_command("PairPrototype", function(cmd)
+  local prompt = cmd.args ~= "" and cmd.args or nil
+  require("pair").prototype(prompt, { force_new = cmd.bang })
+end, {
+  nargs = "*",
+  bang = true,
+  desc = "Start a Pair Prototype worktree where each write/edit is committed to a quickfix list (:PairPrototype [prompt], :PairPrototype! for new)",
+})
+
+vim.api.nvim_create_user_command("PairSteps", function()
+  require("pair").prototype_steps()
+end, { desc = "Restore and open the Pair Prototype commits quickfix list" })
+
+vim.api.nvim_create_user_command("PairDiff", function(cmd)
+  local idx = cmd.args ~= "" and tonumber(cmd.args) or nil
+  require("pair").prototype_diff(idx)
+end, { nargs = "?", desc = "Open side-by-side diff split for the selected Pair Prototype commit" })
+
 vim.api.nvim_create_user_command("PairContinue", function()
   local pair = require("pair")
   local session = pair.continue_session()

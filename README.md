@@ -53,6 +53,9 @@ pnpm dev
 ## Commands
 
 - `:Pair [prompt]` — When `ui` is `"snacks"` or `"mini"` and no prompt is given, opens a centered input box; submitting starts/attaches a `try` worktree session and sends the prompt immediately. When `ui` is unset (`nil`), `:Pair` starts/attaches the session and `:Pair <prompt>` sends prompts via the command line. Use `:Pair! [prompt]` to force a fresh session.
+- `:PairPrototype [prompt]` — Cut a `try` worktree where every `write`/`edit` tool call requires a short commit `summary`, auto-commits in the worktree, and streams commits live into a quickfix list. Press `<CR>` on any commit in the quickfix list (or run `:PairDiff`) to open a side-by-side `:diffsplit` (`]p` / `[p` to hop between commits, `q` to close).
+- `:PairSteps` — Rebuild and open the `Pair Prototype` quickfix list from Pi Durable SQLite (recovers even after closing or overwriting the quickfix list).
+- `:PairDiff [n]` — Open the side-by-side diff split for the current (or `n`-th) prototype commit.
 - `:PairContinue` — Continue the most recent Pair session left off (persisted in Pi Durable SQLite across restarts).
 - `:PairResume` — Open a picker (`snacks.picker` / `mini.pick` / `vim.ui.select`) to choose and resume a past Pair session.
 - `:PairTranscript` (alias `:PiTranscript`) — Open a lower horizontal scratch Markdown buffer showing the active session's chat and tool calls (auto-refreshes on new messages; press `r` to refresh, `q` to close).

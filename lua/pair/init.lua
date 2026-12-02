@@ -1,3 +1,4 @@
+local prototype = require("pair.prototype")
 local transcript_ui = require("pair.transcript")
 local rpc = require("pair.rpc")
 local ui = require("pair.ui")
@@ -26,10 +27,12 @@ local function is_nil(value)
 end
 
 local function notify_session(verb, session)
+  local label = session.prototype and "Pair Prototype" or "Pair"
   ui.notify(
     string.format(
-      "%s Pair session #%s (%s/%s) in %s",
+      "%s %s session #%s (%s/%s) in %s",
       verb,
+      label,
       tostring(session.conversationId),
       tostring(session.provider),
       tostring(session.modelId),
@@ -78,6 +81,11 @@ local function ensure_listeners()
     ui.notify("pair.nvim error: " .. vim.inspect(payload), vim.log.levels.ERROR, { title = "pair.nvim" })
     transcript_ui.refresh_if_open()
   end)
+
+  rpc.on("prototype_step", function(step)
+    prototype.on_step(step)
+    transcript_ui.refresh_if_open()
+  end)
 end
 
 local function build_session_payload(opts)
@@ -90,6 +98,9 @@ local function build_session_payload(opts)
   end
   if opts.force_new then
     payload.forceNew = true
+  end
+  if opts.prototype then
+    payload.prototype = true
   end
   return payload
 end
@@ -129,7 +140,12 @@ function M.pair(prompt, opts)
   end
 
   if ui.has_input() then
-    local title = opts.force_new and "New Pair Session" or "Pair"
+    local title
+    if opts.prototype then
+      title = opts.force_new and "New Pair Prototype" or "Pair Prototype"
+    else
+      title = opts.force_new and "New Pair Session" or "Pair"
+    end
     return ui.input({ prompt = title }, function(value)
       local text = value and vim.trim(value) or ""
       if text == "" then
@@ -145,6 +161,28 @@ function M.pair(prompt, opts)
   local verb = session.created and "Started" or "Attached to"
   notify_session(verb, session)
   return session
+end
+
+function M.prototype(prompt, opts)
+  opts = vim.tbl_extend("force", opts or {}, { prototype = true })
+  prototype.ensure_autocmds()
+  return M.pair(prompt, opts)
+end
+
+function M.prototype_sync(prompt, opts)
+  opts = vim.tbl_extend("force", opts or {}, { prototype = true })
+  prototype.ensure_autocmds()
+  return M.pair_sync(prompt, opts)
+end
+
+function M.prototype_steps()
+  ensure_listeners()
+  return prototype.open_steps(true)
+end
+
+function M.prototype_diff(index)
+  ensure_listeners()
+  return prototype.open_diff_at(index)
 end
 
 function M.pair_sync(prompt, opts)
@@ -169,6 +207,7 @@ function M.continue_session()
   if is_nil(res) then
     return nil
   end
+  prototype.sync_if_prototype(res)
   transcript_ui.refresh_if_open()
   return res
 end
@@ -181,6 +220,7 @@ function M.resume_session(conversation_id)
   if is_nil(res) then
     return nil
   end
+  prototype.sync_if_prototype(res)
   transcript_ui.refresh_if_open()
   return res
 end

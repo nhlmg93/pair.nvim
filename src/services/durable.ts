@@ -28,11 +28,12 @@ import {
   createReadTool,
   createWriteTool,
 } from "@earendil-works/pi-durable/tools"
-import { Context, Effect, Layer, Option, Redacted, Ref } from "effect"
+import { Cause, Context, Effect, Layer, Option, Queue, Redacted, Ref } from "effect"
 import { PairConfig } from "../config.ts"
 import { DurableHarnessError, type TryWorktreeError } from "../errors.ts"
 import { createFindTool } from "../tools/find.ts"
 import { createLsTool } from "../tools/ls.ts"
+import { createPrototypeMutatingTools } from "../tools/prototype-tools.ts"
 import { TryService } from "./try.ts"
 
 type StoredSessionRecord = {
@@ -45,6 +46,7 @@ type StoredSessionRecord = {
   createdAt: number
   lastActiveAt: number
   lastPrompt: string | null
+  prototype?: boolean
 }
 
 type SessionsDocState = {
@@ -63,6 +65,37 @@ const SessionsDoc = defineDoc<SessionsDocState>({
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 20,
 })
 
+export type PrototypeStep = {
+  stepId: number
+  conversationId: number
+  tool: "write" | "edit"
+  path: string
+  summary: string
+  baseSha: string
+  commitSha: string
+  lnum: number
+  worktreePath: string
+  createdAt: number
+}
+
+type PrototypeStepsDocState = {
+  nextStepId: number
+  steps: PrototypeStep[]
+}
+
+const PrototypeStepsDoc = defineDoc<PrototypeStepsDocState>({
+  kind: "pair.prototype.steps",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "current",
+  initial: () => ({
+    nextStepId: 1,
+    steps: [],
+  }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 20,
+})
+
 export interface PiSession {
   readonly conversationId: ConversationId
   readonly name: string
@@ -70,6 +103,7 @@ export interface PiSession {
   readonly repoRoot: string
   readonly provider: string
   readonly modelId: string
+  readonly prototype: boolean
   readonly tools: ReadonlyArray<string>
 }
 
@@ -77,6 +111,7 @@ export interface StartSessionOptions {
   readonly repoDir?: string | undefined
   readonly name?: string | undefined
   readonly forceNew?: boolean | undefined
+  readonly prototype?: boolean | undefined
 }
 
 export interface StartSessionResult extends PiSession {
@@ -146,12 +181,14 @@ export interface SessionTranscript {
 
 export interface DurableServiceShape {
   readonly harness: Harness
+  readonly prototypeSteps: Queue.Dequeue<PrototypeStep, Cause.Done>
   readonly startSession: (
     options?: StartSessionOptions
   ) => Effect.Effect<StartSessionResult, DurableHarnessError | TryWorktreeError>
   readonly continueSession: () => Effect.Effect<PiSession | null, DurableHarnessError>
   readonly listSessions: () => Effect.Effect<ReadonlyArray<SessionSummary>, DurableHarnessError>
   readonly resumeSession: (conversationId: number) => Effect.Effect<PiSession | null, DurableHarnessError>
+  readonly getPrototypeSteps: () => Effect.Effect<ReadonlyArray<PrototypeStep>, DurableHarnessError>
   readonly getTranscript: () => Effect.Effect<SessionTranscript, DurableHarnessError>
   readonly ask: (prompt: string) => Effect.Effect<AskResult, DurableHarnessError>
   readonly status: () => Effect.Effect<DurableStatus, DurableHarnessError>
@@ -268,23 +305,67 @@ export class DurableService extends Context.Service<DurableService, DurableServi
       const config = yield* PairConfig
       const tryService = yield* TryService
       const activeSessionRef = yield* Ref.make<Option.Option<PiSession>>(Option.none())
+      const prototypeStepsQueue = yield* Queue.unbounded<PrototypeStep, Cause.Done>()
+
+      const readTool = createReadTool() as unknown as ToolRegistration
+      const findTool = createFindTool() as unknown as ToolRegistration
+      const lsTool = createLsTool() as unknown as ToolRegistration
 
       const tools: ReadonlyArray<ToolRegistration> = [
-        createReadTool() as unknown as ToolRegistration,
+        readTool,
         createWriteTool() as unknown as ToolRegistration,
         createEditTool() as unknown as ToolRegistration,
-        createFindTool() as unknown as ToolRegistration,
-        createLsTool() as unknown as ToolRegistration,
+        findTool,
+        lsTool,
       ]
       const toolNames = tools.map((tool) => tool.name)
+
+      const { writeTool: protoWriteTool, editTool: protoEditTool } = createPrototypeMutatingTools({
+        async onCommit(commit, api, context) {
+          const step = await api.commit(async (tx) => {
+            const doc = await tx.doc(PrototypeStepsDoc, api.conversationId)
+            const stepId = doc.nextStepId
+            doc.nextStepId = stepId + 1
+            const record: PrototypeStep = {
+              stepId,
+              conversationId: commit.conversationId,
+              tool: commit.tool,
+              path: commit.path,
+              summary: commit.summary,
+              baseSha: commit.baseSha,
+              commitSha: commit.commitSha,
+              lnum: commit.lnum,
+              worktreePath: commit.worktreePath,
+              createdAt: commit.createdAt,
+            }
+            doc.steps.push(record)
+            return record
+          }, context)
+          Queue.offerUnsafe(prototypeStepsQueue, step)
+        },
+      })
+
+      const prototypeTools: ReadonlyArray<ToolRegistration> = [
+        readTool,
+        protoWriteTool,
+        protoEditTool,
+        findTool,
+        lsTool,
+      ]
 
       const pairExtension = defineExtension({
         name: "pair.nvim",
         tools,
       })
 
+      const prototypeExtension = defineExtension({
+        name: "pair.prototype",
+        tools: prototypeTools,
+      })
+
       const registry = createRegistry()
       registry.install(pairExtension)
+      registry.install(prototypeExtension)
 
       const credentials = new InMemoryCredentialStore()
       const isolatedModels = createModels({
@@ -340,21 +421,24 @@ export class DurableService extends Context.Service<DurableService, DurableServi
           catch: (cause) => new DurableHarnessError({ operation: "open", cause }),
         }),
         (instance) =>
-          Effect.tryPromise(() => instance.close(BACKGROUND_CONTEXT)).pipe(
-            Effect.ignore
-          )
+          Effect.gen(function*() {
+            Queue.endUnsafe(prototypeStepsQueue)
+            yield* Effect.tryPromise(() => instance.close(BACKGROUND_CONTEXT)).pipe(Effect.ignore)
+          })
       )
 
-      const makeAgentChange = (cwd: string) => ({
+      const makeAgentChange = (cwd: string, prototype = false) => ({
         model: {
           provider: config.provider,
           modelId: config.modelId,
         },
-        extensions: [pairExtension],
-        tools,
-        modelTools: tools,
+        extensions: [prototype ? prototypeExtension : pairExtension],
+        tools: prototype ? prototypeTools : tools,
+        modelTools: prototype ? prototypeTools : tools,
         cwd,
-        instructions: config.instructions,
+        instructions: prototype
+          ? `${config.instructions}\n\nYou are working in Pair Prototype mode. Break changes into small, logical write/edit steps and provide a clear, concise 'summary' commit message on every write and edit call so the user can step through each commit in their quickfix list.`
+          : config.instructions,
       })
 
       const recordSession = Effect.fn("DurableService.recordSession")(function*(
@@ -458,6 +542,7 @@ export class DurableService extends Context.Service<DurableService, DurableServi
           repoRoot: stored.repoRoot,
           provider: stored.provider,
           modelId: stored.modelId,
+          prototype: stored.prototype === true,
           tools: toolNames,
         }
 
@@ -469,7 +554,12 @@ export class DurableService extends Context.Service<DurableService, DurableServi
       const startSession = Effect.fn("DurableService.startSession")(function*(options?: StartSessionOptions) {
         const existing = yield* Ref.get(activeSessionRef)
         const requestedName = options?.name?.trim()
-        const shouldReuse = Option.isSome(existing) && !options?.forceNew && (!requestedName || requestedName.length === 0)
+        const isPrototype = options?.prototype === true
+        const shouldReuse =
+          Option.isSome(existing) &&
+          !options?.forceNew &&
+          (!requestedName || requestedName.length === 0) &&
+          existing.value.prototype === isPrototype
 
         if (shouldReuse) {
           yield* touchSession(existing.value.conversationId)
@@ -481,7 +571,7 @@ export class DurableService extends Context.Service<DurableService, DurableServi
 
         const worktree = yield* tryService.createWorktree({
           repoDir: options?.repoDir ?? config.cwd,
-          name: requestedName,
+          name: requestedName || (isPrototype ? "prototype" : undefined),
         })
 
         const conversation = yield* Effect.tryPromise({
@@ -489,7 +579,7 @@ export class DurableService extends Context.Service<DurableService, DurableServi
             harness.createConversation(
               {
                 ownership: { kind: "ownerless" },
-                agent: makeAgentChange(worktree.path),
+                agent: makeAgentChange(worktree.path, isPrototype),
               },
               withAbortSignal(signal, BACKGROUND_CONTEXT)
             ),
@@ -504,6 +594,7 @@ export class DurableService extends Context.Service<DurableService, DurableServi
           repoRoot: worktree.repoRoot,
           provider: config.provider,
           modelId: config.modelId,
+          prototype: isPrototype,
           tools: toolNames,
         }
 
@@ -517,6 +608,7 @@ export class DurableService extends Context.Service<DurableService, DurableServi
           createdAt: now,
           lastActiveAt: now,
           lastPrompt: null,
+          prototype: isPrototype,
         })
         yield* Ref.set(activeSessionRef, Option.some(session))
 
@@ -524,6 +616,15 @@ export class DurableService extends Context.Service<DurableService, DurableServi
           ...session,
           created: true,
         }
+      })
+
+      const getPrototypeSteps = Effect.fn("DurableService.getPrototypeSteps")(function*() {
+        const conversation = yield* resolveActiveConversation()
+        const snapshot = yield* Effect.tryPromise({
+          try: (signal) => harness.snapshot(PrototypeStepsDoc, conversation.id, withAbortSignal(signal, BACKGROUND_CONTEXT)),
+          catch: (cause) => new DurableHarnessError({ operation: "getPrototypeSteps", cause }),
+        })
+        return snapshot ? [...snapshot.steps] : []
       })
 
       const listSessions = Effect.fn("DurableService.listSessions")(function*() {
@@ -805,10 +906,12 @@ export class DurableService extends Context.Service<DurableService, DurableServi
 
       return DurableService.of({
         harness,
+        prototypeSteps: prototypeStepsQueue,
         startSession,
         continueSession,
         listSessions,
         resumeSession,
+        getPrototypeSteps,
         getTranscript,
         ask,
         status,

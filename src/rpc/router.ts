@@ -10,6 +10,7 @@ const StartSessionOptionsSchema = Schema.Struct({
   repoDir: Schema.optional(Schema.NonEmptyString),
   name: Schema.optional(Schema.String),
   forceNew: Schema.optional(Schema.Boolean),
+  prototype: Schema.optional(Schema.Boolean),
 })
 const StartSessionArgsSchema = Schema.Tuple([Schema.optional(StartSessionOptionsSchema)])
 const decodeStartSessionArgs = Schema.decodeUnknownEffect(StartSessionArgsSchema)
@@ -19,6 +20,7 @@ const SessionPromptOptionsSchema = Schema.Struct({
   repoDir: Schema.optional(Schema.NonEmptyString),
   name: Schema.optional(Schema.String),
   forceNew: Schema.optional(Schema.Boolean),
+  prototype: Schema.optional(Schema.Boolean),
 })
 const SessionPromptArgsSchema = Schema.Tuple([SessionPromptOptionsSchema])
 const decodeSessionPromptArgs = Schema.decodeUnknownEffect(SessionPromptArgsSchema)
@@ -61,6 +63,7 @@ const dispatchRequest = Effect.fn("RpcRouter.dispatchRequest")(function*(method:
         repoDir: options.repoDir,
         name: options.name,
         forceNew: options.forceNew,
+        prototype: options.prototype,
       })
       const result = yield* durable.ask(options.prompt)
       return {
@@ -86,6 +89,10 @@ const dispatchRequest = Effect.fn("RpcRouter.dispatchRequest")(function*(method:
 
     case "pair/session/transcript": {
       return yield* durable.getTranscript()
+    }
+
+    case "pair/prototype/steps": {
+      return yield* durable.getPrototypeSteps()
     }
 
     case "pair/ask": {
@@ -122,6 +129,7 @@ const dispatchNotification = Effect.fn("RpcRouter.dispatchNotification")(functio
         repoDir: options.repoDir,
         name: options.name,
         forceNew: options.forceNew,
+        prototype: options.prototype,
       })
       yield* nvim.emitEvent("session_ready", session)
       yield* nvim.emitEvent("ask_started", { prompt: options.prompt })
@@ -177,7 +185,16 @@ const handleMessage = Effect.fn("RpcRouter.handleMessage")(function*(message: Rp
 
 export const serveNeovimRpc = Effect.gen(function*() {
   const nvim = yield* NeovimService
+  const durable = yield* DurableService
   yield* Effect.logInfo("pair.nvim RPC server attached")
+
+  yield* Effect.forkScoped(
+    Stream.fromQueue(durable.prototypeSteps).pipe(
+      Stream.runForEach((step) =>
+        nvim.emitEvent("prototype_step", step).pipe(Effect.ignore)
+      )
+    )
+  )
 
   yield* Stream.fromQueue(nvim.incoming).pipe(
     Stream.runForEach((message) => Effect.forkScoped(handleMessage(message)).pipe(Effect.asVoid))
