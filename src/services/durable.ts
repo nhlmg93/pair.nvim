@@ -1,27 +1,45 @@
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context"
-import { builtinModels } from "@earendil-works/pi-ai/providers/all"
+import {
+  type AuthContext,
+  createModels,
+  InMemoryCredentialStore,
+  InMemoryModelsStore,
+} from "@earendil-works/pi-ai"
+import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go"
 import {
   AssistantEntry,
   createRegistry,
   defineExtension,
-  defineTool,
   Harness,
+  type ToolRegistration,
 } from "@earendil-works/pi-durable"
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node"
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node"
-import { Context, Effect, Layer } from "effect"
+import {
+  createEditTool,
+  createReadTool,
+  createWriteTool,
+} from "@earendil-works/pi-durable/tools"
+import { Context, Effect, Layer, Option, Redacted } from "effect"
 import { PairConfig } from "../config.ts"
 import { DurableHarnessError } from "../errors.ts"
-import { NeovimService } from "./neovim.ts"
+import { createFindTool } from "../tools/find.ts"
+import { createLsTool } from "../tools/ls.ts"
 
 export interface DurableStatus {
   readonly scheduling: string
   readonly liveTasks: number
   readonly pendingSubmissions: number
+  readonly dataDir: string
   readonly dbPath: string
+  readonly cwd: string
   readonly provider: string
   readonly modelId: string
+  readonly authConfigured: boolean
+  readonly authSource: string | null
+  readonly tools: ReadonlyArray<string>
 }
 
 export interface AskResult {
@@ -37,6 +55,33 @@ export interface DurableServiceShape {
   readonly abort: () => Effect.Effect<void, DurableHarnessError>
 }
 
+function createIsolatedAuthContext(): AuthContext {
+  return {
+    async env(name) {
+      // Never inherit system Pi configuration variables.
+      if (name.startsWith("PI_")) {
+        return undefined
+      }
+      const value = process.env[name]
+      return typeof value === "string" && value.trim().length > 0 ? value : undefined
+    },
+    // Self-contained: never probe ambient credential or config files on disk (e.g. ~/.pi, ~/.aws).
+    async fileExists() {
+      return false
+    },
+  }
+}
+
+function createSanitizedEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!key.startsWith("PI_") && value !== undefined) {
+      env[key] = value
+    }
+  }
+  return env
+}
+
 export class DurableService extends Context.Service<DurableService, DurableServiceShape>()(
   "pair.nvim/services/DurableService"
 ) {
@@ -44,58 +89,71 @@ export class DurableService extends Context.Service<DurableService, DurableServi
     DurableService,
     Effect.gen(function*() {
       const config = yield* PairConfig
-      const nvim = yield* NeovimService
 
-      const registry = createRegistry()
+      const tools: ReadonlyArray<ToolRegistration> = [
+        createReadTool() as unknown as ToolRegistration,
+        createWriteTool() as unknown as ToolRegistration,
+        createEditTool() as unknown as ToolRegistration,
+        createFindTool() as unknown as ToolRegistration,
+        createLsTool() as unknown as ToolRegistration,
+      ]
 
-      const getCurrentBufferTool = defineTool({
-        name: "nvim_get_current_buffer",
-        description: "Read the filename, filetype, and contents of the current Neovim buffer.",
-        replay: "safe",
-        parameters: {
-          type: "object",
-          properties: {},
-          additionalProperties: false,
-        } as const,
-        async execute() {
-          const snapshot = await Effect.runPromise(nvim.getCurrentBufferSnapshot())
-          const header = `Buffer: ${snapshot.name || "[No Name]"} (filetype: ${snapshot.filetype || "none"})`
-          return {
-            output: [
-              {
-                type: "text",
-                text: `${header}\n\n${snapshot.lines.join("\n")}`,
-              },
-            ],
-          }
-        },
+      const pairExtension = defineExtension({
+        name: "pair.nvim",
+        tools,
       })
 
-      registry.install(
-        defineExtension({
-          name: "pair.nvim",
-          tools: [getCurrentBufferTool],
-        })
-      )
+      const registry = createRegistry()
+      registry.install(pairExtension)
+
+      const credentials = new InMemoryCredentialStore()
+      const isolatedModels = createModels({
+        credentials,
+        modelsStore: new InMemoryModelsStore(),
+        authContext: createIsolatedAuthContext(),
+        identity: { attribution: null },
+      })
+      isolatedModels.setProvider(opencodeGoProvider())
 
       const harness = yield* Effect.acquireRelease(
         Effect.tryPromise({
           try: async (signal) => {
             const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT)
+            await fs.mkdir(config.dataDir, { recursive: true })
             await fs.mkdir(path.dirname(config.dbPath), { recursive: true })
+
             const storage = await openNodeSqliteStorage(config.dbPath, { prefix: "pair_" })
-            const models = builtinModels()
+
+            if (Option.isSome(config.apiKey)) {
+              const key = Redacted.value(config.apiKey.value)
+              await credentials.modify(config.provider, async () => ({
+                type: "api_key",
+                key,
+              }))
+            }
+
+            const sanitizedShellEnv = createSanitizedEnv()
             const instance = await Harness.open(
               storage,
               {
-                models,
+                models: isolatedModels,
                 registry,
+                identity: { attribution: null },
+                settings: {
+                  extensions: [pairExtension],
+                },
+                env: (target) =>
+                  new NodeExecutionEnv({
+                    cwd: target.cwd ?? config.cwd,
+                    shellEnv: sanitizedShellEnv,
+                  }),
                 onReport: (report) => {
                   process.stderr.write(`[pair.nvim] pi-durable report (${report.kind}): ${String(report.error)}\n`)
                 },
               },
               ctx
             )
+
             instance.resume()
             return instance
           },
@@ -109,16 +167,46 @@ export class DurableService extends Context.Service<DurableService, DurableServi
 
       const ensureRoot = Effect.fn("DurableService.ensureRoot")(function*() {
         return yield* Effect.tryPromise({
-          try: (signal) =>
-            harness.root(withAbortSignal(signal, BACKGROUND_CONTEXT), {
+          try: async (signal) => {
+            const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT)
+            const root = await harness.root(ctx, {
               agent: {
                 model: {
                   provider: config.provider,
                   modelId: config.modelId,
                 },
+                extensions: [pairExtension],
+                tools,
+                modelTools: tools,
+                cwd: config.cwd,
                 instructions: config.instructions,
               },
-            }),
+            })
+
+            const currentAgent = await root.agent(ctx)
+            if (
+              currentAgent.model?.provider !== config.provider ||
+              currentAgent.model?.modelId !== config.modelId ||
+              currentAgent.cwd !== config.cwd
+            ) {
+              await root.configure(
+                {
+                  model: {
+                    provider: config.provider,
+                    modelId: config.modelId,
+                  },
+                  extensions: [pairExtension],
+                  tools,
+                  modelTools: tools,
+                  cwd: config.cwd,
+                  instructions: config.instructions,
+                },
+                ctx
+              )
+            }
+
+            return root
+          },
           catch: (cause) => new DurableHarnessError({ operation: "root", cause }),
         })
       })
@@ -163,16 +251,27 @@ export class DurableService extends Context.Service<DurableService, DurableServi
       })
 
       const status = Effect.fn("DurableService.status")(function*() {
+        const root = yield* ensureRoot()
         return yield* Effect.tryPromise({
           try: async (signal) => {
-            const inspection = await harness.inspect(withAbortSignal(signal, BACKGROUND_CONTEXT))
+            const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT)
+            const [inspection, agent, authCheck] = await Promise.all([
+              harness.inspect(ctx),
+              root.agent(ctx),
+              isolatedModels.checkAuth(config.provider, { signal }),
+            ])
             return {
               scheduling: inspection.scheduling,
               liveTasks: inspection.tasks.length,
               pendingSubmissions: inspection.submissions.length,
+              dataDir: config.dataDir,
               dbPath: config.dbPath,
-              provider: config.provider,
-              modelId: config.modelId,
+              cwd: agent.cwd ?? config.cwd,
+              provider: agent.model?.provider ?? config.provider,
+              modelId: agent.model?.modelId ?? config.modelId,
+              authConfigured: authCheck !== undefined,
+              authSource: authCheck?.source ?? null,
+              tools: agent.tools.map((tool) => tool.name),
             }
           },
           catch: (cause) => new DurableHarnessError({ operation: "status", cause }),

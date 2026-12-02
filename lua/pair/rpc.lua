@@ -12,7 +12,12 @@ local function plugin_root()
 end
 
 local function build_env(opts)
-  local env = {}
+  local env = {
+    PAIR_CWD = opts.cwd or vim.fn.getcwd(),
+  }
+  if opts.data_dir then
+    env.PAIR_DATA_DIR = opts.data_dir
+  end
   if opts.db_path then
     env.PAIR_DB_PATH = opts.db_path
   end
@@ -22,10 +27,13 @@ local function build_env(opts)
   if opts.model_id then
     env.PAIR_MODEL_ID = opts.model_id
   end
+  if opts.api_key then
+    env.PAIR_API_KEY = opts.api_key
+  end
   if opts.instructions then
     env.PAIR_INSTRUCTIONS = opts.instructions
   end
-  return next(env) ~= nil and env or nil
+  return env
 end
 
 function M.configure(opts)

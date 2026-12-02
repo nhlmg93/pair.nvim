@@ -4,9 +4,12 @@ local M = {}
 
 local defaults = {
   node_bin = "node",
+  data_dir = nil,
   db_path = nil,
+  cwd = nil,
   provider = nil,
   model_id = nil,
+  api_key = nil,
   instructions = nil,
   debug = false,
 }

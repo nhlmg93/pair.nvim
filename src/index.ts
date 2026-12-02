@@ -10,9 +10,10 @@ const StderrLogger = Logger.make((options) => {
   process.stderr.write(`${Logger.formatSimple.log(options)}\n`)
 })
 
-const AppLayer = DurableService.layer.pipe(
-  Layer.provideMerge(NeovimService.layer),
-  Layer.provide(PairConfig.layer),
+const AppLayer = Layer.merge(
+  DurableService.layer.pipe(Layer.provide(PairConfig.layer)),
+  NeovimService.layer
+).pipe(
   Layer.provide(Logger.layer([StderrLogger]))
 )
 

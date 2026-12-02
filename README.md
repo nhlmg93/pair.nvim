@@ -6,7 +6,10 @@ Neovim plugin built with TypeScript, [Effect](https://effect.website), [Pi Durab
 
 - **Lua frontend (`plugin/pair.lua`, `lua/pair/`)** spawns `node dist/index.mjs` with `vim.fn.jobstart(..., { rpc = true })` and talks to it over Msgpack-RPC (`rpcrequest` / `rpcnotify`).
 - **Effect backend (`src/`)** composes scoped services (`PairConfig`, `NeovimService`, `DurableService`) and runs the RPC router on `NodeRuntime.runMain` with stderr-only logging (keeping `stdout` dedicated to Msgpack-RPC).
-- **Pi Durable (`src/services/durable.ts`)** opens a SQLite-backed `Harness` (`openNodeSqliteStorage`), resumes interrupted tasks on startup, and registers a sample replay-safe Neovim tool (`nvim_get_current_buffer`).
+- **Self-contained Pi Durable (`src/services/durable.ts`)** runs completely isolated from the system's Pi configuration:
+  - Uses its own `PAIR_DATA_DIR` / SQLite database (`openNodeSqliteStorage`), `InMemoryCredentialStore`, and `InMemoryModelsStore`.
+  - Blocks `PI_*` environment variables and disables ambient credential/config file probing on disk (`~/.pi`, `~/.aws`, etc.).
+  - Enables only `read`, `write`, `edit`, `find`, and `ls` tools (no `bash` / shell tool).
 
 ## Development
 
@@ -30,9 +33,12 @@ pnpm dev
   build = "pnpm install --frozen-lockfile && pnpm build",
   opts = {
     -- Optional overrides (also configurable via PAIR_* env vars):
-    -- provider = "anthropic",
-    -- model_id = "claude-sonnet-4-6",
+    -- data_dir = vim.fn.stdpath("data") .. "/pair",
     -- db_path = vim.fn.stdpath("data") .. "/pair/durable.sqlite",
+    -- cwd = vim.fn.getcwd(),
+    -- provider = "opencode-go",
+    -- model_id = "deepseek-v4.1-flash",
+    -- api_key = nil, -- or set PAIR_API_KEY / OPENCODE_API_KEY
     -- debug = false,
   },
 }
@@ -41,7 +47,7 @@ pnpm dev
 ## Commands
 
 - `:PairPing` — Verify the Node RPC backend is alive.
-- `:PairStatus` — Inspect the Pi Durable scheduler, live tasks, and storage path.
+- `:PairStatus` — Inspect the Pi Durable scheduler, enabled tools, cwd, and storage path.
 - `:PairAsk <prompt>` — Submit a prompt to the durable root conversation asynchronously.
 - `:PairAbort` — Abort the active durable run.
 - `:PairStop` — Gracefully stop the Node RPC backend.
